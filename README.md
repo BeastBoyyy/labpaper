@@ -114,7 +114,7 @@ scripts/               admin account, test suites, load test, perf
 ### The data, in one picture
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryColor':'#eef3ff','primaryTextColor':'#0b1a66','primaryBorderColor':'#051daa','lineColor':'#051daa','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
+%%{init: {'theme':'base','er':{'minEntityWidth':170,'entityPadding':24},'themeVariables':{'primaryColor':'#eef3ff','primaryTextColor':'#0b1a66','primaryBorderColor':'#051daa','lineColor':'#051daa'}}}%%
 erDiagram
     TEACHERS ||--o{ CLASSES : teaches
     TEACHERS ||--o{ QUESTIONS : writes
