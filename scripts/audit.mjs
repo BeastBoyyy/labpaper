@@ -10,6 +10,8 @@ const results = [];
 const ok = (label, cond, detail = '') => { results.push({ label, pass: !!cond, detail }); if (!cond) console.log(`  ✘ ${label} ${detail}`); };
 const section = (s) => console.log(`— ${s}`);
 
+import './target.mjs';
+
 function client(extraHeaders = {}) {
   const jar = {};
   const c = async (method, path, body, headers = {}) => {
@@ -77,7 +79,7 @@ const teacherRoutes = [
   ['POST', `classes/${classA.id}/students`], ['POST', `classes/${classA.id}/seats`], ['POST', `students/${studsA[0].id}/new-code`],
   ['POST', `students/${studsA[0].id}/sign-out`], ['DELETE', `students/${studsA[0].id}`], ['GET', 'questions'], ['POST', 'questions'],
   ['POST', `questions/${qA[0]}`], ['DELETE', `questions/${qA[0]}`], ['POST', 'questions/import'], ['POST', 'ai/questions'],
-  ['GET', 'tests'], ['POST', 'tests'], ['GET', `tests/${testA.id}`], ['POST', `tests/${testA.id}/open`], ['POST', `tests/${testA.id}/start`],
+  ['GET', 'tests'], ['POST', 'tests'], ['GET', `tests/${testA.id}`], ['POST', `tests/${testA.id}/open`], ['POST', `tests/${testA.id}/admit-all`],
   ['POST', `tests/${testA.id}/end`], ['DELETE', `tests/${testA.id}`], ['POST', `tests/${testA.id}/offline`], ['POST', `tests/${testA.id}/offline-answers`],
   ['POST', 'attempts/1/approve'], ['POST', 'attempts/1/unlock'], ['GET', 'attempts/1'], ['POST', 'attempts/1/marks'], ['POST', 'attempts/1/suggest'],
   ['GET', 'dashboard'], ['GET', 'teacher/profile'], ['POST', 'teacher/profile'], ['GET', 'admin/teachers/1'], ['POST', 'admin/teachers/1'],
@@ -124,7 +126,7 @@ await Bc('DELETE', `questions/${qA[0]}`);
 ok("B can't delete A's question", (await A.c('GET', 'questions')).data.some((q) => q.id === qA[0]));
 ok("B doesn't list A's tests", !(await Bc('GET', 'tests')).data.some((t) => t.id === testA.id));
 ok("B can't read A's answer sheets", (await Bc('GET', `tests/${testA.id}/sheets`)).status === 404);
-for (const p of ['', '/open', '/start', '/admit-all', '/extra', '/copy', '/end', '/offline', '/offline-answers']) {
+for (const p of ['', '/open', '/admit-all', '/extra', '/copy', '/end', '/offline', '/offline-answers']) {
   const r = p ? await Bc('POST', `tests/${testA.id}${p}`, {}) : await Bc('GET', `tests/${testA.id}`);
   ok(`B can't ${p || 'view'} A's test`, r.status === 404, `got ${r.status}`);
 }
@@ -235,8 +237,8 @@ ok("B can't submit A's student's paper", (await Bc('POST', `attempts/${a1}/submi
 ok("B can't reset A's student's paper", (await Bc('POST', `attempts/${a1}/reset`)).status === 404);
 ok('no clock before being let in', (await p1('GET', `exam/${a1}`)).data.endsAt === null);
 
-await A.c('POST', `tests/${testA.id}/start`);
-ok('approve all twice lets nobody in twice', (await A.c('POST', `tests/${testA.id}/start`)).data.admitted === 0);
+await A.c('POST', `tests/${testA.id}/admit-all`);
+ok('approve all twice lets nobody in twice', (await A.c('POST', `tests/${testA.id}/admit-all`)).data.admitted === 0);
 const paper1 = await p1('GET', `exam/${a1}/paper`);
 const pj = JSON.stringify(paper1.data);
 ok('paper served after being let in', paper1.data.items?.length === 3, pj.slice(0, 200));
@@ -333,7 +335,7 @@ await A.c('POST', `tests/${testA.id}/end`);
 const endB = (await A.c('GET', `tests/${testA.id}`)).data;
 ok('end submits everyone still writing', endB.board.filter((r) => r.attempt_id).every((r) => r.status === 'submitted'), JSON.stringify(endB.board.map((r) => r.status)));
 ok('ended test frees its code', !endB.code && (await p3('POST', 'exam/join', { code: codeA })).status === 404);
-ok("can't start an ended test", (await A.c('POST', `tests/${testA.id}/start`)).status === 400);
+ok("can't start an ended test", (await A.c('POST', `tests/${testA.id}/admit-all`)).status === 400);
 ok("can't make offline pack for an ended test", (await A.c('POST', `tests/${testA.id}/offline`, { studentIds: [s3.id] })).status === 400);
 ok('offline answers for wrong test ignored', (await A.c('POST', `tests/${testA.id}/offline-answers`, { files: [{ testId: testB.id, attemptId: bJoin }] })).data.added === 0);
 // question deleted after it was used: old papers still show it
@@ -354,7 +356,7 @@ await A.c('POST', `students/${s3.id}/sign-out`);
 const p3b = client();
 await p3b('POST', 'student/login', { loginId: s3.login_id, code: s3.code });
 const qa = (await p3b('POST', 'exam/join', { code: qc })).data.attemptId;
-await A.c('POST', `tests/${quick.id}/start`);
+await A.c('POST', `tests/${quick.id}/admit-all`);
 const qp = (await p3b('GET', `exam/${qa}/paper`)).data;
 const qmcq = qp.items.find((q) => q.type === 'mcq');
 await p3b('POST', `exam/${qa}/save`, { answers: { [qmcq.id]: qmcq.options.findIndex((o) => o.startsWith('yes')) } });

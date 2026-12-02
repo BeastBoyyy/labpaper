@@ -21,8 +21,6 @@
 </div>
 <div id="warning" class="overlay" hidden></div>
 <script src="/ui.js"></script>
-<script src="/vendor/gsap.js"></script>
-<script src="/motion.js"></script>
 <script src="/app.js"></script>
 <script>
 let app = document.getElementById('app');
@@ -130,8 +128,8 @@ function showRules(st) {
         : '<li>The test runs in <b>fullscreen</b>. Do not switch tabs, open other windows or apps, or leave fullscreen.</li>'}
       <li>Each time you leave the test you get a <b>warning</b> and your teacher sees it.
         ${st.maxStrikes ? `On warning <b>${st.maxStrikes}</b> your paper is <b>submitted automatically</b>.` : ''}</li>
-      <li><b>Do not reload or close this page.</b> Your paper will be locked until your teacher unlocks it.</li>
-      <li>Copy, paste and right-click are turned off.</li>
+      <li><b>Do not reload or close this page.</b> Your paper will be locked until your teacher unlocks it. Nothing you typed is lost.</li>
+      <li>Copy, paste and right-click are blocked on this page, and your teacher sees each time you leave it.</li>
       <li>Your answers save by themselves every few seconds.</li>
     </ol>
     ${st.instructions ? `<div class="note"><b>From your teacher:</b> ${esc(st.instructions)}</div><br>` : ''}
@@ -222,11 +220,25 @@ function showPaper(p) {
   const answers = () => Object.fromEntries(new FormData(form));
   const saved = document.getElementById('saved');
   let dirty = false, busy = false, finished = false, wantSubmit = false;
-  form.addEventListener('input', () => { dirty = true; saved.textContent = 'Saving…'; });
+  // Every keystroke is also kept on this PC, so a crash, power cut or reload loses nothing typed since the last save:
+  // when the teacher unlocks the paper, those answers come back and are sent. Cleared once the paper is in.
+  const KEY = `answers:${p.attemptId}`;
+  const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(answers())); } catch { /* storage blocked: server saves still work */ } };
+  try {
+    for (const [name, v] of Object.entries(JSON.parse(localStorage.getItem(KEY) || '{}'))) {
+      const el = form.elements.namedItem(name); // a textarea, or the radio group of an MCQ (names are numbers: [name] would index)
+      if (el && el.value !== v) { el.value = v; dirty = true; }
+    }
+  } catch { /* nothing kept */ }
+  form.addEventListener('input', () => { dirty = true; saved.textContent = 'Saving…'; keep(); });
 
   const handle = (st) => {
     if (st.endsAt) p.endsAt = st.endsAt; // the teacher may have given extra time
-    if (st.status !== 'writing' && !finished) { finished = true; route(st); }
+    if (st.status !== 'writing' && !finished) {
+      finished = true;
+      if (st.status === 'submitted') try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+      route(st);
+    }
   };
   const sync = async (path = 'save') => {
     if (finished) return;

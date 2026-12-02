@@ -1,6 +1,7 @@
 // End-to-end check of logins & accounts against a running site.
 // Usage: node scripts/smoke.mjs http://127.0.0.1:8788 <admin-username> <admin-password>
 // Creates a throwaway teacher + class, checks the rules, then deletes them.
+import './target.mjs';
 import assert from 'node:assert/strict';
 
 const [base, adminUser, adminPass] = process.argv.slice(2);
@@ -97,7 +98,7 @@ const aid = aJoin.data.attemptId;
 assert.equal((await pcA('GET', `exam/${aid}/paper`)).data.items, null, 'no paper before START');
 assert.equal((await pcA('POST', 'exam/join', { code: '00000' })).status, 404);
 
-assert.equal((await teacher('POST', `tests/${tid}/start`)).status, 200);
+assert.equal((await teacher('POST', `tests/${tid}/admit-all`)).status, 200);
 const paper = (await pcA('GET', `exam/${aid}/paper`)).data;
 assert.equal(paper.status, 'writing');
 assert.ok(paper.endsAt - paper.serverNow >= 595, 'own 10-minute clock');
@@ -170,7 +171,7 @@ await teacher('POST', `students/${aarav.id}/sign-out`);
 assert.equal((await sebPc('POST', 'student/login', { loginId: aarav.login_id, code: nc.data.code, pc: 'LAB-07' })).status, 200);
 const lj = (await sebPc('POST', 'exam/join', { code: lcode })).data;
 assert.deepEqual([lj.status, lj.lockdown], ['waiting', true]);
-await teacher('POST', `tests/${lt.data.id}/start`);
+await teacher('POST', `tests/${lt.data.id}/admit-all`);
 assert.equal((await sebPc('GET', `exam/${lj.attemptId}/paper`)).data.items.length, 2);
 const lrow = (await teacher('GET', `tests/${lt.data.id}`)).data.board.find((r) => r.student_id === aarav.id);
 assert.deepEqual([lrow.pc, lrow.seb], ['LAB-07', 1], 'board shows seat and lockdown app');
@@ -208,7 +209,7 @@ const tt = await teacher('POST', 'tests', { title: `T4 ${tag}`, classId: cls.dat
 assert.equal(tt.status, 200, JSON.stringify(tt.data));
 const tcode = (await teacher('POST', `tests/${tt.data.id}/open`)).data.code;
 const tj = (await sebPc('POST', 'exam/join', { code: tcode })).data;
-await teacher('POST', `tests/${tt.data.id}/start`);
+await teacher('POST', `tests/${tt.data.id}/admit-all`);
 const items = (await sebPc('GET', `exam/${tj.attemptId}/paper`)).data.items;
 const tq = items.find((q) => /^Convert \d+ to binary$/.test(q.text));
 assert.ok(tq, 'template filled in: ' + JSON.stringify(items.map((q) => q.text)));
@@ -247,7 +248,7 @@ const aj = (await sebPc('POST', 'exam/join', { code: scode })).data;
 assert.equal(aj.status, 'waiting', 'LAB-07 is his seat');
 assert.match((await teacher('GET', `tests/${sl.data.id}`)).data.board.find((r) => r.student_id === diya.id).last_event, /lab-7 but their seat is 08/);
 await teacher('POST', `attempts/${dj.attemptId}/approve`);
-await teacher('POST', `tests/${sl.data.id}/start`);
+await teacher('POST', `tests/${sl.data.id}/admit-all`);
 assert.ok((await pcC('GET', `exam/${dj.attemptId}/paper`)).data.items, 'approved: paper opens on the PC she is on');
 await teacher('POST', `students/${aarav.id}/sign-out`);
 const pcD = client();
@@ -268,7 +269,7 @@ const packAgain = await teacher('POST', `tests/${ot.data.id}/offline`, { student
 assert.deepEqual(packAgain.data.students[0].items.map((q) => q.text), dpaper.items.map((q) => q.text), 'downloading again gives the same papers');
 const ocode = (await teacher('POST', `tests/${ot.data.id}/open`)).data.code;
 assert.equal((await pcD('POST', 'exam/join', { code: ocode })).data.status, 'waiting', 'offline student who came online instead');
-await teacher('POST', `tests/${ot.data.id}/start`);
+await teacher('POST', `tests/${ot.data.id}/admit-all`);
 const opin = (await teacher('GET', `tests/${ot.data.id}`)).data.offlinePin;
 assert.equal(opin, opack.data.pin);
 await teacher('POST', `tests/${ot.data.id}/end`);

@@ -1,0 +1,45 @@
+# Every push and pull request: unit checks, then the full API test suite against a local copy of the site
+# (local D1 database, no Cloudflare account, no AI). Nothing here touches the live site.
+name: test
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      ADMIN_PASS: ci-admin-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+
+      - name: Local database and admin
+        run: |
+          # Workers AI needs a Cloudflare account; the AI routes answer 503 without it and the tests expect that
+          sed -i 's/^\[ai\]/# [ai]/; s/^binding = "AI"/# binding = "AI"/' wrangler.toml
+          npx wrangler d1 migrations apply ctest-db --local --persist-to .wstate
+          printf 'ciadmin\n%s\n%s\n' "$ADMIN_PASS" "$ADMIN_PASS" | node scripts/admin.mjs --local --persist-to .wstate
+
+      - name: Start the site
+        run: |
+          npx wrangler pages dev --port 8788 --persist-to .wstate > dev.log 2>&1 &
+          for i in $(seq 60); do grep -q 'Ready on' dev.log && exit 0; sleep 1; done
+          cat dev.log; exit 1
+
+      - name: API tests
+        env: { SKIP_AI: '1' }
+        run: |
+          U=http://127.0.0.1:8788
+          node scripts/smoke.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/signup.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/collections.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/integrity.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/audit.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/load.mjs $U ciadmin "$ADMIN_PASS" 40
+
+      - if: failure()
+        run: cat dev.log

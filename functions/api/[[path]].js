@@ -31,8 +31,11 @@ const cookie = (kind, token, maxAge) => ({
 
 async function startSession(db, kind, userId, pc = null) {
   const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-  await db.prepare('INSERT INTO sessions (token_hash, kind, user_id, expires_at, last_seen, pc) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(token), kind.name, userId, now() + kind.ttl, now(), pc).run();
+  await db.batch([
+    db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(now()), // every login sweeps out expired sessions
+    db.prepare('INSERT INTO sessions (token_hash, kind, user_id, expires_at, last_seen, pc) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(await sha256(token), kind.name, userId, now() + kind.ttl, now(), pc),
+  ]);
   return token;
 }
 
@@ -268,7 +271,7 @@ async function deleteTeacher({ db, params, body, teacher }) {
   if (body.keep === 'transfer') {
     const to = Number(body.transferTo);
     if (to === id || !(await db.prepare("SELECT 1 FROM teachers WHERE id = ? AND status = 'active'").bind(to).first())) return fail(400, 'Choose the teacher who gets their classes.');
-    for (const table of ['classes', 'tests', 'questions']) steps.push(db.prepare(`UPDATE ${table} SET teacher_id = ? WHERE teacher_id = ?`).bind(to, id));
+    for (const table of ['classes', 'tests', 'questions', 'collections']) steps.push(db.prepare(`UPDATE ${table} SET teacher_id = ? WHERE teacher_id = ?`).bind(to, id));
   } else if (body.keep === 'none') {
     const mine = 'SELECT id FROM classes WHERE teacher_id = ?1';
     steps.push(
@@ -285,6 +288,10 @@ async function deleteTeacher({ db, params, body, teacher }) {
   await db.batch([
     ...steps,
     endSessions(db, TEACHER, id),
+    // their collections (and links to their questions) go before the questions, or the foreign keys refuse the delete
+    db.prepare(`DELETE FROM collection_questions WHERE collection_id IN (SELECT id FROM collections WHERE teacher_id = ?1)
+      OR question_id IN (SELECT id FROM questions WHERE teacher_id = ?1)`).bind(id),
+    db.prepare('DELETE FROM collections WHERE teacher_id = ?').bind(id),
     db.prepare('DELETE FROM questions WHERE teacher_id = ?').bind(id),
     db.prepare('DELETE FROM teachers WHERE id = ?').bind(id),
   ]);
@@ -369,10 +376,20 @@ async function updateClass({ db, params, body, teacher }) {
   const name = String(body.name ?? '').trim().slice(0, 40);
   if (!name) return fail(400, 'Enter a class name, e.g. 9-B.');
   const owner = teacher.role === 'admin' && body.teacherId ? Number(body.teacherId) : c.teacher_id;
-  if (owner !== c.teacher_id && !(await db.prepare("SELECT 1 FROM teachers WHERE id = ? AND status = 'active'").bind(owner).first())) return fail(400, 'Choose a teacher.');
+  const moving = owner !== c.teacher_id;
+  if (moving && !(await db.prepare("SELECT 1 FROM teachers WHERE id = ? AND status = 'active'").bind(owner).first())) return fail(400, 'Choose a teacher.');
+  // Tests draw new papers from their teacher's question bank. A test that is open right now would switch banks
+  // half-way through, so the move waits until it ends. Draft tests keep their topics but drop the old teacher's
+  // collections (the new teacher can't use them); papers already given are frozen and don't change.
+  if (moving && await db.prepare("SELECT 1 FROM tests WHERE class_id = ? AND status IN ('open', 'running')").bind(c.id).first()) {
+    return fail(409, 'This class has a test open right now. Move it after the test ends.');
+  }
   await db.batch([
     db.prepare('UPDATE classes SET name = ?, teacher_id = ? WHERE id = ?').bind(name, owner, c.id),
-    db.prepare('UPDATE tests SET teacher_id = ? WHERE class_id = ? AND teacher_id = ?').bind(owner, c.id, c.teacher_id),
+    ...(moving ? [
+      db.prepare("UPDATE tests SET collections = '[]' WHERE class_id = ? AND teacher_id = ? AND status = 'draft'").bind(c.id, c.teacher_id),
+      db.prepare('UPDATE tests SET teacher_id = ? WHERE class_id = ? AND teacher_id = ?').bind(owner, c.id, c.teacher_id),
+    ] : []),
   ]);
   return json({ ok: true });
 }
@@ -486,7 +503,8 @@ async function studentLogin({ db, body }) {
 const studentOnly = (fn) => async (ctx) => {
   const session = await findSession(ctx.db, ctx.request, STUDENT);
   if (!session) return fail(401, 'Please log in.');
-  await ctx.db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').bind(now(), session.token_hash).run();
+  // at most one write per 30 s per student: "online" only needs ONLINE_SECS precision
+  if (session.last_seen < now() - 30) await ctx.db.prepare('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').bind(now(), session.token_hash).run();
   return fn({ ...ctx, studentId: session.user_id, session });
 };
 
@@ -499,14 +517,22 @@ async function studentMe({ db, studentId }) {
 
 const parseQ = (q) => ({ ...q, options: q.options ? JSON.parse(q.options) : null });
 
-async function loadQuestions(db, ids) {
+// Bank rows for papers made before questions were frozen into them (papers with p.s need no lookup).
+async function loadQuestions(db, papers) {
+  const ids = [...new Set(papers.flat().filter((p) => !p.s).map((p) => p.q))];
+  if (!ids.length) return new Map();
   const { results } = await db.prepare('SELECT * FROM questions WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(ids)).all();
   return new Map(results.map((q) => [q.id, parseQ(q)]));
 }
 
+// A paper item freezes the question as it was when the paper was made (p.s), so editing the bank later
+// never changes a paper already given, its marking or its review.
+const freeze = (q) => ({ topic: q.topic, type: q.type, text: q.text, options: q.options ? JSON.parse(q.options) : null, answer: q.answer, marks: q.marks, vars: q.vars });
+
 // The question as this student saw it (templates: their own numbers).
-function asSeen(q, p) {
-  try { return q && p.v ? variant(q, p.v) : q; } catch { return q; } // template edited after the paper was given: show it unfilled
+function asSeen(p, qs) {
+  const q = p.s ? { id: p.q, ...p.s } : qs.get(p.q);
+  try { return q && p.v ? variant(q, p.v) : q; } catch { return q; } // broken template: show it unfilled
 }
 
 async function listQuestions({ db, teacher }) {
@@ -877,12 +903,14 @@ const shuffle = (arr) => {
   return arr;
 };
 
+const POOL_WHERE = `teacher_id = ?1 AND deleted = 0
+  AND (json_array_length(?2) = 0 OR topic IN (SELECT value FROM json_each(?2)))
+  AND (json_array_length(?3) = 0 OR difficulty IN (SELECT value FROM json_each(?3)))
+  AND (json_array_length(?4) = 0 OR id IN (SELECT question_id FROM collection_questions WHERE collection_id IN (SELECT value FROM json_each(?4))))`;
+
 async function questionPool(db, teacherId, topics, difficulty = '[]', collections = '[]') {
-  const { results } = await db.prepare(`SELECT id, type, text, options, answer, vars FROM questions WHERE teacher_id = ?1 AND deleted = 0
-      AND (json_array_length(?2) = 0 OR topic IN (SELECT value FROM json_each(?2)))
-      AND (json_array_length(?3) = 0 OR difficulty IN (SELECT value FROM json_each(?3)))
-      AND (json_array_length(?4) = 0 OR id IN (SELECT question_id FROM collection_questions WHERE collection_id IN (SELECT value FROM json_each(?4))))
-      ORDER BY id`).bind(teacherId, topics, difficulty, collections).all();
+  const { results } = await db.prepare(`SELECT id, topic, type, text, options, answer, marks, vars FROM questions WHERE ${POOL_WHERE} ORDER BY id`)
+    .bind(teacherId, topics, difficulty, collections).all();
   return results;
 }
 
@@ -901,7 +929,7 @@ async function paperMaker(db, test, fresh = false) {
   };
   return () => [...pick('mcq', test.mcq_count), ...pick('short', test.short_count)].map((q) => {
     usage[q.id] = (usage[q.id] || 0) + 1;
-    const p = { q: q.id };
+    const p = { q: q.id, s: freeze(q) };
     if (q.type === 'mcq') { p.o = JSON.parse(q.options).map((_, i) => i); if (test.shuffle_opts !== 0) shuffle(p.o); }
     if (q.vars) try { p.v = rollValues(parseQ(q)); } catch { /* broken template: student sees it unfilled */ }
     return p;
@@ -911,7 +939,7 @@ async function paperMaker(db, test, fresh = false) {
 // The paper as the student sees it: no answers, options in their shuffled order.
 function paperItems(paper, qs, answers = {}) {
   return paper.map((p) => {
-    const { q: id, o } = p, q = asSeen(qs.get(id), p);
+    const { q: id, o } = p, q = asSeen(p, qs);
     const saved = answers[id];
     return q.type === 'mcq'
       ? { id, type: 'mcq', text: q.text, marks: q.marks, options: o.map((k) => q.options[k]), answer: saved == null ? null : o.indexOf(Number(saved)) }
@@ -924,26 +952,34 @@ function autoMark(paper, answers, qs) {
   const marks = {};
   let score = 0, max = 0;
   for (const p of paper) {
-    const id = p.q, q = asSeen(qs.get(id), p);
+    const id = p.q, q = asSeen(p, qs);
     if (!q) continue;
     const a = answers[id];
-    const right = q.type === 'mcq'
-      ? a !== undefined && a !== null && Number(a) === Number(q.answer)
-      : !!q.answer && typeof a === 'string' && norm(a) === norm(q.answer); // exact one-word answers; the rest the teacher marks
-    marks[id] = right ? q.marks : 0;
-    score += marks[id];
     max += q.marks;
+    if (q.type === 'short') {
+      // exact one-word answers and blanks are marked here; any other written answer stays unmarked (null) for the teacher
+      const given = typeof a === 'string' ? norm(a) : '';
+      if (!given) marks[id] = 0;
+      else if (q.answer && given === norm(q.answer)) marks[id] = q.marks;
+      else continue;
+    } else {
+      marks[id] = a !== undefined && a !== null && Number(a) === Number(q.answer) ? q.marks : 0;
+    }
+    score += marks[id];
   }
   return { marks, score, max };
 }
 
 async function submitAttempts(db, attempts, reason) {
   if (!attempts.length) return;
-  const qs = await loadQuestions(db, [...new Set(attempts.flatMap((a) => JSON.parse(a.paper).map((p) => p.q)))]);
+  const qs = await loadQuestions(db, attempts.map((a) => JSON.parse(a.paper)));
+  // One conditional UPDATE per paper: answers (when the student sent them with the submit) and marks land together,
+  // and a paper that someone else submitted a moment earlier is left exactly as it was.
   await db.batch(attempts.map((a) => {
     const { marks, score, max } = autoMark(JSON.parse(a.paper), JSON.parse(a.answers), qs);
-    return db.prepare(`UPDATE attempts SET status = 'submitted', submitted_at = ?, submit_reason = ?, marks = ?, score = ?, max_score = ?
-      WHERE id = ? AND status != 'submitted'`).bind(now(), a.reason || reason, JSON.stringify(marks), score, max, a.id);
+    return db.prepare(`UPDATE attempts SET status = 'submitted', submitted_at = ?, submit_reason = ?, marks = ?, score = ?, max_score = ?,
+        answers = COALESCE(?, answers) WHERE id = ? AND status != 'submitted'`)
+      .bind(now(), a.reason || reason, JSON.stringify(marks), score, max, a.sent ?? null, a.id);
   }));
 }
 
@@ -952,12 +988,15 @@ async function submitAttempts(db, attempts, reason) {
 const GRACE = 15;
 const overdue = (a) => (a.status === 'writing' || a.status === 'locked') && a.ends_at && now() > a.ends_at + GRACE;
 
-// Time's up: no cron needed, whoever looks at the test first submits the papers that ran out.
-async function expireAttempts(db, testId) {
-  const { results } = await db.prepare("SELECT * FROM attempts WHERE test_id = ? AND status IN ('writing', 'locked') AND ends_at < ?")
-    .bind(testId, now() - GRACE).all();
+// Time's up: no cron needed, whoever looks first submits the papers that ran out. Every view that counts
+// submitted papers (test board, test list, dashboard, marks book) calls this first, so none of them undercounts.
+// testsWhere: a condition on tests t.
+async function expireWhere(db, testsWhere, ...bind) {
+  const { results } = await db.prepare(`SELECT a.* FROM attempts a JOIN tests t ON t.id = a.test_id
+    WHERE a.status IN ('writing', 'locked') AND a.ends_at < ? AND (${testsWhere})`).bind(now() - GRACE, ...bind).all();
   await submitAttempts(db, results, 'time');
 }
+const expireAttempts = (db, testId) => expireWhere(db, 't.id = ?', testId);
 
 // Scheduled tests open by themselves the same way: the first request after the time opens them.
 const openDue = (db, where = '1', ...bind) =>
@@ -976,6 +1015,7 @@ async function ownTest(db, teacher, id) {
 
 async function listTests({ db, teacher }) {
   await openDue(db);
+  await expireWhere(db, '? OR t.teacher_id = ?', teacher.role === 'admin' ? 1 : 0, teacher.id);
   const { results } = await db.prepare(`SELECT t.id, t.title, t.status, t.code, t.duration_min, t.created_at, t.started_at, t.ends_at, t.scheduled_at,
       c.name AS class_name, t.class_id, u.username AS teacher,
       (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id) AS joined,
@@ -986,9 +1026,11 @@ async function listTests({ db, teacher }) {
   return json(results);
 }
 
+// Counted in SQL: the live board asks every 3 s, so no question text is loaded for it.
 async function poolCounts(db, teacherId, topics, difficulty, collections) {
-  const pool = await questionPool(db, teacherId, topics, difficulty, collections);
-  return { mcq: pool.filter((q) => q.type === 'mcq').length, short: pool.filter((q) => q.type === 'short').length };
+  const r = await db.prepare(`SELECT COALESCE(SUM(type = 'mcq'), 0) AS mcq, COALESCE(SUM(type = 'short'), 0) AS short FROM questions WHERE ${POOL_WHERE}`)
+    .bind(teacherId, topics, difficulty, collections).first();
+  return { mcq: r.mcq, short: r.short };
 }
 
 const flag = (v, dflt) => (v === undefined ? dflt : v === true || v === 1 || v === '1' || v === 'on' ? 1 : 0);
@@ -1206,7 +1248,7 @@ async function offlinePack({ db, params, body, teacher }) {
   const { results } = await db.prepare(`SELECT a.id, a.paper, s.id AS student_id FROM attempts a JOIN students s ON s.id = a.student_id
     WHERE a.test_id = ? AND a.status = 'offline' AND s.id IN (SELECT value FROM json_each(?))`).bind(t.id, ids).all();
   if (!results.length) return fail(400, 'Tick the students who will use offline PCs (not ones already taking the test online).');
-  const qs = await loadQuestions(db, [...new Set(results.flatMap((a) => JSON.parse(a.paper).map((p) => p.q)))]);
+  const qs = await loadQuestions(db, results.map((a) => JSON.parse(a.paper)));
   const byId = new Map(studs.map((s) => [s.id, s]));
   const { offline_pin: pin } = await db.prepare('SELECT offline_pin FROM tests WHERE id = ?').bind(t.id).first();
   return json({
@@ -1287,7 +1329,7 @@ async function unlockAttempt({ db, params, teacher }) {
 const reviewItems = (a, qs) => {
   const answers = JSON.parse(a.answers), marks = JSON.parse(a.marks);
   return JSON.parse(a.paper).map((p) => {
-    const id = p.q, q = asSeen(qs.get(id), p);
+    const id = p.q, q = asSeen(p, qs);
     return { id, type: q.type, topic: q.topic, text: q.text, options: q.options, correct: q.answer, marks: q.marks,
       answer: answers[id] ?? null, awarded: marks[id] ?? null };
   });
@@ -1300,7 +1342,7 @@ async function answerSheets({ db, params, teacher, request }) {
   const one = Number(new URL(request.url).searchParams.get('attempt')) || null;
   const { results } = await db.prepare(`SELECT a.*, s.roll, s.name, s.login_id FROM attempts a JOIN students s ON s.id = a.student_id
     WHERE a.test_id = ?1 AND a.status = 'submitted' AND (?2 IS NULL OR a.id = ?2) ORDER BY CAST(s.roll AS INTEGER), s.roll`).bind(t.id, one).all();
-  const qs = await loadQuestions(db, [...new Set(results.flatMap((a) => JSON.parse(a.paper).map((p) => p.q)))]);
+  const qs = await loadQuestions(db, results.map((a) => JSON.parse(a.paper)));
   const teacherName = await db.prepare('SELECT COALESCE(full_name, username) AS n FROM teachers WHERE id = ?').bind(t.teacher_id).first();
   return json({
     title: t.title, className: t.class_name, teacher: teacherName?.n, date: t.started_at || t.created_at, durationMin: t.duration_min, passPct: t.pass_pct,
@@ -1316,7 +1358,7 @@ async function attemptReview({ db, params, teacher }) {
   if (!x) return fail(404, 'Not found.');
   const { a, t } = x;
   const s = await db.prepare('SELECT roll, name, login_id FROM students WHERE id = ?').bind(a.student_id).first();
-  const items = reviewItems(a, await loadQuestions(db, JSON.parse(a.paper).map((p) => p.q)));
+  const items = reviewItems(a, await loadQuestions(db, JSON.parse(a.paper)));
   return json({
     attemptId: a.id, testId: t.id, testTitle: t.title, student: s, status: a.status, strikes: a.strikes, maxStrikes: t.max_strikes,
     events: JSON.parse(a.events), submitReason: a.submit_reason, score: a.score, maxScore: a.max_score, reviewed: !!a.reviewed, items,
@@ -1328,17 +1370,20 @@ async function saveMarks({ db, params, body, teacher }) {
   if (!x) return fail(404, 'Not found.');
   if (x.a.status !== 'submitted') return fail(400, 'You can mark a paper after it is submitted.');
   const paper = JSON.parse(x.a.paper);
-  const qs = await loadQuestions(db, paper.map((p) => p.q));
+  const qs = await loadQuestions(db, paper);
   const marks = JSON.parse(x.a.marks);
-  for (const { q: id } of paper) {
+  for (const p of paper) {
+    const id = p.q, max = asSeen(p, qs).marks;
     const v = Number(body.marks?.[id]);
-    if (body.marks?.[id] === undefined || body.marks[id] === '') continue;
-    if (!(v >= 0 && v <= qs.get(id).marks)) return fail(400, `Marks for a question must be between 0 and ${qs.get(id).marks}.`);
+    if (body.marks?.[id] === undefined || body.marks[id] === '' || body.marks[id] === null) continue;
+    if (!(v >= 0 && v <= max)) return fail(400, `Marks for a question must be between 0 and ${max}.`);
     marks[id] = Math.round(v * 2) / 2; // half marks allowed
   }
-  const score = Object.values(marks).reduce((s, m) => s + m, 0);
-  await db.prepare('UPDATE attempts SET marks = ?, score = ?, reviewed = 1 WHERE id = ?').bind(JSON.stringify(marks), score, x.a.id).run();
-  return json({ score });
+  const score = Object.values(marks).reduce((s, m) => s + (m ?? 0), 0);
+  // Marked = every question has a mark. Saving with written answers still blank keeps the paper on the "to mark" list.
+  const reviewed = paper.every((p) => marks[p.q] != null) ? 1 : 0;
+  await db.prepare('UPDATE attempts SET marks = ?, score = ?, reviewed = ? WHERE id = ?').bind(JSON.stringify(marks), score, reviewed, x.a.id).run();
+  return json({ score, reviewed: !!reviewed });
 }
 
 // AI suggests marks for written answers. Nothing is saved: the teacher checks them and presses Save.
@@ -1347,10 +1392,10 @@ async function suggestMarks({ db, ai, params, teacher }) {
   if (!x) return fail(404, 'Not found.');
   if (x.a.status !== 'submitted') return fail(400, 'You can mark a paper after it is submitted.');
   const paper = JSON.parse(x.a.paper), answers = JSON.parse(x.a.answers);
-  const qs = await loadQuestions(db, paper.map((p) => p.q));
+  const qs = await loadQuestions(db, paper);
   const out = {}, ask = [];
   for (const p of paper) {
-    const q = asSeen(qs.get(p.q), p);
+    const q = asSeen(p, qs);
     if (q?.type !== 'short') continue;
     const a = String(answers[p.q] ?? '').trim();
     if (!a) out[p.q] = { marks: 0, reason: 'Not answered.' };
@@ -1399,7 +1444,8 @@ async function currentExam({ db, studentId }) {
   return json({ attemptId: a ? a.id : null });
 }
 
-const pushEvent = (a, what) => JSON.stringify([...JSON.parse(a?.events ?? '[]'), { t: now(), what }]);
+// Appends one event inside the UPDATE itself (binds: time, text), so two at once (blur + visibilitychange) both land.
+const ADD_EVENT = "events = json_insert(events, '$[#]', json_object('t', ?, 'what', ?))";
 
 async function joinExam({ db, body, studentId, request, session }) {
   const code = String(body.code ?? '').replace(/\D/g, '');
@@ -1420,10 +1466,10 @@ async function joinExam({ db, body, studentId, request, session }) {
   const old = await db.prepare('SELECT * FROM attempts WHERE test_id = ? AND student_id = ?').bind(t.id, studentId).first();
   if (!old) {
     await db.prepare('INSERT OR IGNORE INTO attempts (test_id, student_id, status, paper, pc, events) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(t.id, studentId, status, JSON.stringify((await paperMaker(db, t))()), session.pc, why ? pushEvent(null, why) : '[]').run();
+      .bind(t.id, studentId, status, JSON.stringify((await paperMaker(db, t))()), session.pc, JSON.stringify(why ? [{ t: now(), what: why }] : [])).run();
   } else if (old.status === 'offline') { // had a paper in the USB pack but came to a working PC: same paper, online
-    await db.prepare("UPDATE attempts SET status = ?, pc = ?, events = ? WHERE id = ? AND status = 'offline'")
-      .bind(status, session.pc, pushEvent(old, `came online instead of the offline pack${why ? '; ' + why : ''}`), old.id).run();
+    await db.prepare(`UPDATE attempts SET status = ?, pc = ?, ${ADD_EVENT} WHERE id = ? AND status = 'offline'`)
+      .bind(status, session.pc, now(), `came online instead of the offline pack${why ? '; ' + why : ''}`, old.id).run();
   }
   const a = await db.prepare('SELECT id, status FROM attempts WHERE test_id = ? AND student_id = ?').bind(t.id, studentId).first();
   if (t.auto_admit && a.status === 'waiting') await db.batch([admit(db, t.id, t.duration_min, a.id), markRunning(db, t.id)]);
@@ -1445,12 +1491,12 @@ async function examPaper({ db, params, studentId, request, session }) {
   const why = a.paper_served && !a.unlocked ? 'reopened the paper (page reloaded or closed)'
     : a.seat_lock && a.pc && seatKey(a.pc) !== seatKey(session.pc) ? `opened the paper on PC ${session.pc || '(no seat number)'} instead of PC ${a.pc}` : null;
   if (why) {
-    await db.prepare("UPDATE attempts SET status = 'locked', events = ? WHERE id = ?").bind(pushEvent(a, why), a.id).run();
+    await db.prepare(`UPDATE attempts SET status = 'locked', ${ADD_EVENT} WHERE id = ? AND status = 'writing'`).bind(now(), why, a.id).run();
     return json({ ...examState({ ...a, status: 'locked' }), items: null });
   }
   await db.prepare('UPDATE attempts SET paper_served = 1, unlocked = 0, seb = ?, pc = ? WHERE id = ?').bind(isSEB(request) ? 1 : 0, session.pc, a.id).run();
   const paper = JSON.parse(a.paper);
-  const qs = await loadQuestions(db, paper.map((p) => p.q));
+  const qs = await loadQuestions(db, paper);
   return json({ ...examState(a), items: paperItems(paper, qs, JSON.parse(a.answers)) });
 }
 
@@ -1471,8 +1517,9 @@ async function saveExam({ db, params, body, studentId, request }) {
   if (!a) return fail(404, 'Test not found.');
   if (a.mode === 'lockdown' && !isSEB(request)) return fail(403, LOCKDOWN_ONLY);
   if (a.status === 'writing') {
-    await db.prepare("UPDATE attempts SET answers = ? WHERE id = ? AND status = 'writing'")
-      .bind(JSON.stringify(readAnswers(JSON.parse(a.paper), body.answers)), a.id).run();
+    const answers = JSON.stringify(readAnswers(JSON.parse(a.paper), body.answers));
+    // the page also calls this every 10 s just to check in: unchanged answers cost no write
+    if (answers !== a.answers) await db.prepare("UPDATE attempts SET answers = ? WHERE id = ? AND status = 'writing'").bind(answers, a.id).run();
   }
   return json(examState(a));
 }
@@ -1481,11 +1528,10 @@ async function strikeExam({ db, params, body, studentId }) {
   const a = await myAttempt(db, studentId, params.id);
   if (!a) return fail(404, 'Test not found.');
   if (a.status !== 'writing') return json(examState(a));
-  const events = JSON.parse(a.events);
-  events.push({ t: now(), what: String(body.what ?? 'left the test page').slice(0, 80) });
-  const strikes = a.strikes + 1;
-  await db.prepare('UPDATE attempts SET strikes = ?, events = ? WHERE id = ?').bind(strikes, JSON.stringify(events), a.id).run();
-  if (a.max_strikes > 0 && strikes >= a.max_strikes) await submitAttempts(db, [a], 'strikes');
+  // counted and logged in one statement: two strikes arriving together are both kept
+  const r = await db.prepare(`UPDATE attempts SET strikes = strikes + 1, ${ADD_EVENT} WHERE id = ? AND status = 'writing' RETURNING *`)
+    .bind(now(), String(body.what ?? 'left the test page').slice(0, 80), a.id).first();
+  if (r && a.max_strikes > 0 && r.strikes >= a.max_strikes) await submitAttempts(db, [r], 'strikes');
   return json(examState(await myAttempt(db, studentId, a.id)));
 }
 
@@ -1494,8 +1540,8 @@ async function submitExam({ db, params, body, studentId, request }) {
   if (!a) return fail(404, 'Test not found.');
   if (a.status === 'writing' && !(a.mode === 'lockdown' && !isSEB(request))) {
     const answers = JSON.stringify(readAnswers(JSON.parse(a.paper), body.answers));
-    await submitAttempts(db, [{ ...a, answers }], a.ends_at && now() >= a.ends_at ? 'time' : 'student'); // the page submits by itself at 0:00
-    await db.prepare('UPDATE attempts SET answers = ? WHERE id = ?').bind(answers, a.id).run();
+    // marks and answers are written together, and only if the paper was not already submitted (by the clock, the teacher, a strike)
+    await submitAttempts(db, [{ ...a, answers, sent: answers }], a.ends_at && now() >= a.ends_at ? 'time' : 'student'); // the page submits by itself at 0:00
   }
   return json(examState(await myAttempt(db, studentId, a.id)));
 }
@@ -1508,6 +1554,7 @@ async function dashboardFor(db, id) {
   const t = await db.prepare('SELECT * FROM teachers WHERE id = ?').bind(id).first();
   if (!t) return fail(404, 'Teacher not found.');
   await openDue(db, 'teacher_id = ?', id);
+  await expireWhere(db, 't.teacher_id = ? OR t.class_id IN (SELECT id FROM classes WHERE teacher_id = ?)', id, id);
   const [classes, tests, bank] = await Promise.all([
     db.prepare(`SELECT c.id, c.name, c.prefix, c.created_at,
         (SELECT COUNT(*) FROM students s WHERE s.class_id = c.id) AS students,
@@ -1535,6 +1582,7 @@ const teacherDashboard = ({ db, params }) => dashboardFor(db, params.id);
 async function classMarks({ db, params, teacher }) {
   const c = await ownClass(db, teacher, params.id);
   if (!c) return fail(404, 'Class not found.');
+  await expireWhere(db, 't.class_id = ?', c.id);
   const [tests, students, marks] = await Promise.all([
     db.prepare("SELECT id, title, pass_pct, short_count, COALESCE(started_at, created_at) AS date FROM tests WHERE class_id = ? AND status IN ('running', 'ended') ORDER BY date").bind(c.id).all(),
     db.prepare('SELECT id, roll, name, login_id FROM students WHERE class_id = ? ORDER BY CAST(roll AS INTEGER), roll').bind(c.id).all(),
@@ -1619,7 +1667,6 @@ const routes = [
   ['GET', 'tests/:id/sheets', T(answerSheets)],
   ['POST', 'tests/:id/open', T(openTest)],
   ['POST', 'tests/:id/admit-all', T(admitAll)],
-  ['POST', 'tests/:id/start', T(admitAll)], // old name, kept for scripts
   ['POST', 'tests/:id/extra', T(extraTime)],
   ['POST', 'tests/:id/end', T(endTest)],
   ['DELETE', 'tests/:id', T(deleteTest)],

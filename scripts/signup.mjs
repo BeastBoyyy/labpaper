@@ -1,4 +1,5 @@
 // Teacher sign-up rules. Usage: node scripts/signup.mjs <base-url> <admin-username> <admin-password>
+import './target.mjs';
 import assert from 'node:assert/strict';
 const [base, user, pass] = process.argv.slice(2);
 const client = () => { const jar = {}; return async (m, p, b) => {

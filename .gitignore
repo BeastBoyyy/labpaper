@@ -4,3 +4,5 @@ node_modules/
 *.log
 # real student names: never published
 class-lists/
+.wstate/
+dev.log

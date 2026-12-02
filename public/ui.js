@@ -404,6 +404,8 @@
 
   // ---------- ASCII black hole behind everything (frames made by scripts/ascii-bg.mjs) ----------
   function asciiBg() {
+    // ponytail: the student page runs on old lab PCs during a test, so it skips the 1.7 MB animation entirely
+    if (document.body.classList.contains('student')) return;
     const pre = el('pre', 'ascii-bg');
     pre.setAttribute('aria-hidden', 'true');
     document.body.prepend(pre);

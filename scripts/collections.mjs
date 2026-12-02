@@ -1,5 +1,6 @@
 // Collections and the photo/PDF import rules. Usage: node scripts/collections.mjs <base-url> <admin-username> <admin-password>
 // (Run against local dev without the AI binding: the AI steps must then answer 503, never 500.)
+import './target.mjs';
 import assert from 'node:assert/strict';
 const [base, user, pass] = process.argv.slice(2);
 const client = () => { const jar = {}; return async (m, p, b) => {

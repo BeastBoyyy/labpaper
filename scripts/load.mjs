@@ -9,6 +9,8 @@ const N = Number(nArg) || 40;
 const timings = {}, errors = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+import './target.mjs';
+
 function client() {
   const jar = {};
   return async (method, path, body) => {
@@ -64,7 +66,7 @@ await Promise.all(kids.map(async (k, i) => {
 }));
 console.log(`all logged in and joined (${Math.round((Date.now() - t0) / 1000)} s)`);
 await Promise.all(kids.map((k) => k.c('GET', `exam/${k.attempt}`))); // waiting-room poll
-await teacher('POST', `tests/${test.id}/start`);
+await teacher('POST', `tests/${test.id}/admit-all`);
 
 // Everyone opens the paper at once, then works: 6 saves each, a few leave the tab, then submit.
 await Promise.all(kids.map(async (k, i) => {
