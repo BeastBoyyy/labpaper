@@ -1,0 +1,12 @@
+name = "ctlab"
+pages_build_output_dir = "public"
+compatibility_date = "2025-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ctest-db"
+database_id = "eeaf1281-b385-491a-9bfe-aa16fccfd95e"
+
+# Workers AI: free daily allowance, no key needed.
+[ai]
+binding = "AI"

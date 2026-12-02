@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>Answer sheets</title>
+<!-- fonts load in the background: the page paints at once in the system font, then swaps -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap" onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap"></noscript>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="sheets-page">
+<div class="toolbar noprint">
+  <button onclick="print()">Print / save as PDF</button>
+  <label class="check" style="color:inherit"><input type="checkbox" id="showKey" checked> Show correct answers</label>
+  <label class="check" style="color:inherit"><input type="checkbox" id="showMarks" checked> Show marks</label>
+  <span class="small" id="count"></span>
+</div>
+<div id="sheets"><p class="center">Loading…</p></div>
+<script src="/app.js"></script>
+<script>
+// One page per student: name, class, date and marks at the top; every question with their answer.
+// To save PDFs: Print → "Save as PDF". ponytail: the browser makes the PDF, so no PDF library is needed.
+const box = document.getElementById('sheets');
+const q = new URLSearchParams(location.search);
+const L = (k) => String.fromCharCode(65 + k);
+const date = (s) => (s ? new Date(s * 1000).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }) : '');
+const time = (s) => (s ? new Date(s * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+const HOW = { student: 'Submitted by student', time: 'Time ran out', strikes: 'Auto-submitted (left the test too many times)', teacher: 'Submitted by teacher' };
+let data;
+
+function draw() {
+  const key = document.getElementById('showKey').checked, marks = document.getElementById('showMarks').checked;
+  box.innerHTML = data.sheets.map((s) => `<article class="sheet">
+    <header class="sheet-head">
+      <h1>${esc(data.title)}</h1>
+      ${marks ? `<div class="score">${s.score ?? '—'}<span style="font-size:.6em"> / ${s.maxScore ?? '—'}</span>
+        <small>${s.maxScore ? Math.round((s.score / s.maxScore) * 100) + '%' : ''}${data.passPct != null && s.maxScore ? (s.score / s.maxScore) * 100 >= data.passPct ? ' · Pass' : ' · Fail' : ''}</small></div>` : ''}
+      <div class="meta"><span>Name: <b>${esc(s.name)}</b></span><span>Roll: <b>${esc(s.roll)}</b></span><span>Student ID: <b>${esc(s.loginId)}</b></span>
+        <span>Class: <b>${esc(data.className)}</b></span><span>Date: <b>${date(s.startedAt || data.date)}</b></span>
+        ${data.teacher ? `<span>Teacher: <b>${esc(data.teacher)}</b></span>` : ''}</div>
+    </header>
+    ${s.items.map((it, i) => {
+      const chosen = it.answer === null ? -1 : Number(it.answer);
+      return `<div class="q">
+        <div class="q-top"><div><b>Q${i + 1}.</b> <span class="q-text">${esc(it.text)}</span></div>
+          <span class="q-marks">${marks ? `${it.awarded ?? '—'} / ${it.marks}` : `(${it.marks} mark${it.marks === 1 ? '' : 's'})`}</span></div>
+        ${it.type === 'mcq'
+          ? `<ul class="opts">${it.options.map((o, k) => `<li data-l="${L(k)}." class="${k === chosen ? 'chosen' : ''} ${key && k === Number(it.correct) ? 'right' : ''}">${esc(o)}</li>`).join('')}</ul>
+             ${chosen < 0 ? '<div class="model">Not answered.</div>' : ''}${key ? `<div class="model">Correct answer: ${L(Number(it.correct))}</div>` : ''}`
+          : `<div class="answer">${it.answer ? esc(it.answer) : '<span style="color:#8a8fa3">Not answered.</span>'}</div>
+             ${key && it.correct ? `<div class="model">Model answer: ${esc(it.correct)}</div>` : ''}`}
+      </div>`;
+    }).join('')}
+    <div class="foot"><span>${HOW[s.reason] || ''}${s.submittedAt ? ` at ${time(s.submittedAt)}` : ''}${s.strikes ? ` · ${s.strikes} cheating warning${s.strikes === 1 ? '' : 's'}` : ''}${s.offline ? ' · offline PC' : ''}</span>
+      <span>${marks && !s.reviewed && s.items.some((it) => it.type === 'short') ? 'Written answers not marked yet' : ''}</span></div>
+  </article>`).join('') || '<p class="center">No submitted papers for this test yet.</p>';
+}
+
+api('GET', `tests/${Number(q.get('test'))}/sheets${q.get('attempt') ? `?attempt=${Number(q.get('attempt'))}` : ''}`).then((d) => {
+  data = d;
+  document.title = d.sheets.length === 1 ? `${d.sheets[0].name} – ${d.title}` : `Answer sheets – ${d.title} – ${d.className}`;
+  document.getElementById('count').textContent = `${d.sheets.length} sheet${d.sheets.length === 1 ? '' : 's'}, one per page.`;
+  draw();
+  document.getElementById('showKey').onchange = draw;
+  document.getElementById('showMarks').onchange = draw;
+}).catch((e) => {
+  box.innerHTML = `<p class="center">${e.status === 401 ? 'Please log in on the teacher page first, then open this again.' : esc(e.message)}</p>`;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>LabPaper · Teacher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- fonts load in the background: the page paints at once in the system font, then swaps -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap" onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap"></noscript>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar" id="bar" hidden>
+  <a class="brand" href="#"><img class="logo" src="/logo.svg" alt="">LabPaper <small>/ Teacher</small></a>
+  <nav class="tabs"><a href="#"><span>01</span>Dashboard</a><a href="#classes"><span>02</span>Classes</a><a href="#questions"><span>03</span>Question bank</a><a href="#collections"><span>04</span>Collections</a><a href="#tests"><span>05</span>Tests</a><a href="#lab"><span>06</span>Lab setup</a><a href="#teachers" id="teachersTab" hidden><span>07</span>Teachers</a></nav>
+  <span class="grow"></span>
+  <a id="who" class="who" href="#profile" title="Your profile"></a>
+  <button class="small" id="outBtn">Log out</button>
+</header>
+<div class="page-title" id="pageTitle" aria-hidden="true"></div>
+<main id="app"><p class="muted">Loading…</p></main>
+<script src="/ui.js"></script>
+<script src="/vendor/gsap.js"></script>
+<script src="/motion.js"></script>
+<script src="/app.js"></script>
+<script src="/teacher-exams.js"></script>
+<script src="/teacher-dash.js"></script>
+<script type="module">import * as tpl from '/template.js'; window.tpl = tpl;</script>
+<script>
+const app = document.getElementById('app');
+let me = null;      // logged-in teacher
+let timer;          // live refresh on the class page / test board
+let gen = 0;        // bumps on every render; a view still loading from an older render must not start a timer
+let flash = '';     // one-time message shown at the top of the next page
+let showCodes = false;
+
+// Any 401 means the login expired: go back to the login screen.
+const call = (...a) => api(...a).catch((e) => { if (e.status === 401) { me = null; render(); } throw e; });
+
+document.getElementById('outBtn').onclick = async () => { await api('POST', 'teacher/logout').catch(() => {}); me = null; location.hash = ''; render(); };
+window.addEventListener('hashchange', render);
+
+// The giant outlined word at the top of each page, with its index number (as in the tab bar).
+function title(n, word) { document.getElementById('pageTitle').innerHTML = `<span>${n}</span><b>${word}</b>`; }
+
+const PAGES = { // hash → [number, title, tab, view]
+  '': ['01', 'Dashboard', '', () => showDashboard()],
+  classes: ['02', 'Classes', 'classes', () => showClasses()], class: ['02', 'Class', 'classes', (id) => showClass(id)],
+  questions: ['03', 'Questions', 'questions', () => showQuestions()],
+  collections: ['04', 'Collections', 'collections', () => showCollections()], collection: ['04', 'Collection', 'collections', (id) => showCollection(id)],
+  tests: ['05', 'Tests', 'tests', () => showTests()], test: ['05', 'Test', 'tests', (id) => showTest(id)], attempt: ['05', 'Paper', 'tests', (id) => showAttempt(id)],
+  lab: ['06', 'Lab', 'lab', () => showLab()],
+  teachers: ['07', 'Teachers', 'teachers', () => showTeachers()], teacher: ['07', 'Teacher', 'teachers', (id) => showTeacher(id)],
+  profile: ['00', 'Profile', 'profile', () => showProfile()],
+};
+
+function render() {
+  clearInterval(timer);
+  gen++;
+  document.getElementById('bar').hidden = !me;
+  if (!me) { title('00', 'Teacher'); return showLogin(); }
+  document.getElementById('who').textContent = `${me.username} · ${me.owner ? 'owner' : me.role}`;
+  document.getElementById('teachersTab').hidden = me.role !== 'admin';
+  if (me.mustChangePassword || location.hash === '#password') { title('00', 'Password'); return showPassword(); }
+  const [, page = '', id] = location.hash.match(/^#(\w+)(?:\/(\d+))?$/) || [];
+  const [n, word, tab, view] = PAGES[page] || PAGES[''];
+  title(n, word);
+  document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#${tab}`));
+  Promise.resolve(view(id))
+    .catch((e) => { if (e.status !== 401) app.innerHTML = `<p class="error">${esc(e.message)}</p><p><a href="#">← Back</a></p>`; });
+}
+
+function takeFlash() { const f = flash; flash = ''; return f ? `<div class="ok">${f}</div><br>` : ''; }
+
+// ---------- login & password ----------
+
+function showLogin() {
+  app.innerHTML = `
+    <form class="card narrow solid" id="login">
+      <div class="lockup"><img src="/logo.svg" alt="">LabPaper</div>
+      <span class="eyebrow">Teacher login</span>
+      <h2>Log in to set tests and run the lab.</h2>
+      <label>Username <input name="username" autocomplete="username" autocapitalize="off" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="error"></p>
+      <button class="big wide-btn">Log in</button>
+    </form>
+    <p class="small center">New teacher? <a href="/register">Sign up</a> · <a href="/">Student login</a></p>`;
+  onSubmit('login', async (d) => { me = await api('POST', 'teacher/login', d); render(); });
+}
+
+// The form is also used on the profile page (into = that page's box).
+function passwordForm(into, forced = false) {
+  into.innerHTML = `
+    <form class="${forced ? 'card narrow solid' : ''}" id="pw">
+      <span class="eyebrow">Change password</span>
+      ${forced ? '<p class="note">Choose your own password before you continue.</p>' : ''}
+      <label>Current password <input name="currentPassword" type="password" autocomplete="current-password" required></label>
+      <label>New password (at least 8 characters) <input name="newPassword" type="password" minlength="8" autocomplete="new-password" required></label>
+      <label>New password again <input name="again" type="password" autocomplete="new-password" required></label>
+      <p class="error"></p>
+      <button>Save password</button>
+    </form>`;
+  onSubmit('pw', async (d) => {
+    if (d.newPassword !== d.again) throw new Error('The two new passwords do not match.');
+    await call('POST', 'teacher/password', d);
+    me.mustChangePassword = false;
+    flash = 'Password changed. You are still logged in here; other computers were logged out.';
+    if (location.hash === '#password') location.hash = ''; else render();
+  });
+}
+function showPassword() { passwordForm(app, me.mustChangePassword); }
+
+// ---------- classes ----------
+
+let openFolders = null; // admin's class page: teacher folders left open (starts with their own)
+
+async function showClasses() {
+  const isAdmin = me.role === 'admin';
+  const [classes, teachers] = await Promise.all([call('GET', 'classes'), isAdmin ? call('GET', 'admin/teachers') : []]);
+  let renaming = null;
+  app.innerHTML = `${takeFlash()}
+    <section class="card">
+      <h2>${isAdmin ? 'All classes' : 'My classes'} <span class="muted small">${plural(classes.length, 'class')}</span></h2>
+      <div id="classList"></div>
+      <form id="newClass" class="row">
+        <label>New class name <input name="name" placeholder="e.g. 9-B" maxlength="40" required></label>
+        <label>Student ID prefix <input name="prefix" placeholder="e.g. 9B" maxlength="6" required></label>
+        <button>Create class</button>
+      </form>
+      <p class="error" id="newClassErr"></p>
+      <p class="muted small">Every Student ID in the class starts with the prefix. Prefix <b>9B</b> + roll <b>23</b> → <b>9B-23</b>. Each class needs a different prefix.
+        Deleting a class also deletes its students and tests (press and hold).</p>
+    </section>`;
+
+  const list = document.getElementById('classList');
+  const byName = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }); // 6-A before 10-B
+  classes.sort((a, b) => byName(a.name, b.name));
+  // Admins see one folder per teacher, sorted by the teacher's name; plain teachers only have their own classes.
+  const who = (c) => c.teacher_name || c.teacher;
+  const groups = new Map();
+  for (const c of classes) groups.set(c.teacher_id, [...(groups.get(c.teacher_id) || []), c]);
+  const folders = [...groups.values()].sort((a, b) => byName(who(a[0]), who(b[0])));
+  if (!openFolders) openFolders = new Set([me.id]);
+  const table = (rows) => `<div class="table-wrap"><table>
+      <tr><th>Class</th><th>Student IDs</th><th>Students</th><th>Tests</th><th></th></tr>
+      ${rows.map((c) => c.id === renaming ? `<tr><td colspan="5">
+        <form class="row" id="renameForm">
+          <label>Class name <input name="name" value="${esc(c.name)}" maxlength="40" required></label>
+          ${isAdmin ? `<label>Teacher <select name="teacherId">${teachers.filter((t) => t.status !== 'pending').map((t) => `<option value="${t.id}" ${t.id === c.teacher_id ? 'selected' : ''}>${esc(t.full_name || t.username)}</option>`).join('')}</select></label>` : ''}
+          <button>Save</button> <button type="button" class="secondary" id="cancelRename">Cancel</button>
+          <p class="error"></p>
+        </form></td></tr>` : `<tr>
+        <td><b>${esc(c.name)}</b></td><td>${esc(c.prefix)}-…</td>
+        <td>${c.students}</td><td>${c.tests}</td>
+        <td class="actions"><a class="btn small" href="#class/${c.id}">Open</a>
+          <button class="small secondary" data-rename="${c.id}">${isAdmin ? 'Rename / move' : 'Rename'}</button>
+          <button class="small danger" data-del="${c.id}" data-hold="deletes ${esc(c.name)} with its ${plural(c.students, 'student')} and ${plural(c.tests, 'test')}">Delete</button></td></tr>`).join('')}
+    </table></div>`;
+  const sum = (rows, k) => rows.reduce((n, c) => n + c[k], 0);
+  const draw = () => {
+    list.innerHTML = !classes.length ? '<p class="muted">No classes yet. Create your first one below.</p>' : !isAdmin ? table(classes) : `
+      <div class="row folder-tools"><span class="small muted">${plural(folders.length, 'teacher')}</span><span class="grow"></span>
+        <button type="button" class="small secondary" id="openAll">Open all</button><button type="button" class="small secondary" id="closeAll">Close all</button></div>
+      ${folders.map((rows) => {
+        const t = rows[0], open = openFolders.has(t.teacher_id) || rows.some((c) => c.id === renaming);
+        return `<details class="folder" data-teacher="${t.teacher_id}" ${open ? 'open' : ''}>
+          <summary><svg class="folder-icon" viewBox="0 0 24 20" aria-hidden="true"><path d="M1.5 3.5a2 2 0 0 1 2-2h5l2.5 2.5h9.5a2 2 0 0 1 2 2v10.5a2 2 0 0 1-2 2h-17a2 2 0 0 1-2-2z"/></svg>
+            <b>${esc(who(t))}</b>${t.teacher_id === me.id ? ' <span class="tag">you</span>' : ''}
+            <span class="small muted">@${esc(t.teacher)} · ${plural(rows.length, 'class')} · ${plural(sum(rows, 'students'), 'student')} · ${plural(sum(rows, 'tests'), 'test')}</span></summary>
+          ${table(rows)}
+        </details>`;
+      }).join('')}`;
+    if (isAdmin && classes.length) {
+      list.querySelectorAll('details.folder').forEach((d) => d.addEventListener('toggle', () => {
+        openFolders[d.open ? 'add' : 'delete'](Number(d.dataset.teacher));
+      }));
+      const all = (open) => () => list.querySelectorAll('details.folder').forEach((d) => { d.open = open; });
+      document.getElementById('openAll').onclick = all(true);
+      document.getElementById('closeAll').onclick = all(false);
+    }
+    if (renaming) {
+      onSubmit('renameForm', async (d) => {
+        await call('POST', `classes/${renaming}`, d);
+        flash = 'Class saved.';
+        render();
+      });
+      document.getElementById('cancelRename').onclick = () => { renaming = null; draw(); };
+    }
+  };
+  draw();
+  list.onclick = async (e) => {
+    const r = e.target.closest('[data-rename]'), del = e.target.closest('[data-del]');
+    if (r) { renaming = Number(r.dataset.rename); draw(); list.querySelector('input').focus(); }
+    if (del) {
+      const c = classes.find((x) => x.id === Number(del.dataset.del));
+      try { await call('DELETE', `classes/${c.id}`); flash = `Deleted class ${esc(c.name)}.`; render(); } catch (x) { alert(x.message); }
+    }
+  };
+  onSubmit('newClass', async (d) => {
+    try { const { id } = await call('POST', 'classes', d); location.hash = `#class/${id}`; }
+    catch (e) { document.getElementById('newClassErr').textContent = e.message; }
+  });
+}
+
+// ---------- one class: students, slips ----------
+
+async function showClass(id) {
+  const g = gen;
+  let c = await call('GET', `classes/${id}`);
+  if (g !== gen) return; // the teacher already moved on
+  let editing = null; // student being edited: the 20-second refresh waits
+  app.innerHTML = `
+    <p><a href="#classes">← All classes</a></p>
+    <div id="flash">${takeFlash()}</div>
+    <section class="card">
+      <div class="row between">
+        <h2 id="classHead">Class ${esc(c.name)} <span class="muted small">Student IDs start with ${esc(c.prefix)}-</span></h2>
+        <div class="actions">
+          <button class="secondary small" id="toggleCodes" type="button"></button>
+          <a class="btn small" href="/slips?class=${c.id}" target="_blank">Print login slips</a>
+          <button class="secondary small" id="renameClass" type="button">Rename</button>
+          <button class="danger small" id="delClass" type="button" data-hold="deletes the class, its ${plural(c.students.length, 'student')} and its tests">Delete class</button>
+        </div>
+      </div>
+      <form id="renameForm" class="row" hidden>
+        <label>New class name <input name="name" value="${esc(c.name)}" maxlength="40" required></label>
+        <button>Save</button> <button type="button" class="secondary" id="cancelRename">Cancel</button>
+        <p class="error"></p>
+      </form>
+      <div id="students"></div>
+    </section>
+    <section class="card">
+      <h2>Add students</h2>
+      <form id="add">
+        <p class="muted small">In Excel, select the <b>Roll number</b> and <b>Name</b> columns, copy, and paste below. One student per line.
+          You can also type <code>23, Aarav Mehta</code> or choose a CSV file.</p>
+        <textarea name="list" rows="8" placeholder="1&#9;Aarav Mehta&#10;2&#9;Diya Sharma&#10;3, Kabir Singh"></textarea>
+        <div style="margin-top:12px"><input type="file" id="csv" accept=".csv,.txt"></div>
+        <p><button>Add students</button></p>
+        <p class="error"></p>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Seats <span class="muted small">(for tests with seat lock)</span></h2>
+      <p class="small muted">With seat lock on, a student can only write on the PC with their seat number (from the Lab setup desktop icons).
+        Anyone on another PC waits for your OK on the live board.</p>
+      <p><button type="button" id="seatsNow">Use the PCs they are logged in on now</button>
+        <span class="small muted">Easiest: seat everyone, let them log in, then press this.</span></p>
+      <form id="seats">
+        <label>…or paste <b>Roll number</b> and <b>Seat</b> columns from Excel (one student per line)
+          <textarea name="list" rows="4" placeholder="1&#9;07&#10;2&#9;08"></textarea></label>
+        <p class="error"></p>
+        <button>Save seats</button>
+      </form>
+    </section>`;
+
+  const renameForm = document.getElementById('renameForm');
+  document.getElementById('renameClass').onclick = () => { renameForm.hidden = false; renameForm.name.focus(); };
+  document.getElementById('cancelRename').onclick = () => { renameForm.hidden = true; };
+  onSubmit('renameForm', async (d) => { await call('POST', `classes/${id}`, d); flash = 'Class renamed.'; render(); });
+
+  document.getElementById('seatsNow').onclick = async () => {
+    try {
+      const r = await call('POST', `classes/${id}/seats`, { fromLogins: true });
+      flash = `Seats saved for ${r.updated} student${r.updated === 1 ? '' : 's'} who are logged in on a PC with a seat number.`;
+      render();
+    } catch (e) { alert(e.message); }
+  };
+  onSubmit('seats', async (d) => {
+    const list = parseList(d.list);
+    if (!list.length) throw new Error('Paste roll numbers and seat numbers first.');
+    const r = await call('POST', `classes/${id}/seats`, { rows: list.map((x) => ({ roll: x.roll, seat: x.name })) });
+    flash = `Seats saved for ${r.updated} student${r.updated === 1 ? '' : 's'}.` + (r.missing.length ? ` Not in this class: ${r.missing.map(esc).join(', ')}.` : '') + badLines(list, 'seat');
+    render();
+  });
+
+  const draw = () => drawStudents(c, editing);
+  draw();
+  timer = setInterval(async () => { if (editing) return; try { c = await call('GET', `classes/${id}`); draw(); } catch {} }, 20000);
+
+  const toggle = document.getElementById('toggleCodes');
+  const label = () => { toggle.textContent = showCodes ? 'Hide codes' : 'Show codes'; };
+  label();
+  toggle.onclick = () => { showCodes = !showCodes; label(); draw(); };
+
+  document.getElementById('delClass').onclick = async () => {
+    try { await call('DELETE', `classes/${id}`); flash = `Deleted class ${esc(c.name)}.`; location.hash = '#classes'; } catch (e) { alert(e.message); }
+  };
+
+  document.getElementById('csv').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (f) document.querySelector('#add textarea').value = await f.text();
+  };
+
+  onSubmit('add', async (d) => {
+    const rows = parseList(d.list);
+    if (!rows.length) throw new Error('Nothing to add. Paste roll numbers and names first.');
+    const r = await call('POST', `classes/${id}/students`, { rows });
+    flash = `Added ${r.added} student${r.added === 1 ? '' : 's'}.` +
+      (r.skipped.length ? `<br><span class="small">Skipped ${r.skipped.length}: ${r.skipped.map(esc).join('; ')}</span>` : '') + badLines(rows);
+    render();
+  });
+
+  // One click handler for every button in the student table (the table is redrawn every 20s).
+  const box = document.getElementById('students');
+  box.onclick = async (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const s = c.students.find((x) => x.id === Number(b.dataset.id)) || { name: '' };
+    if (b.dataset.act === 'edit') { editing = s.id; draw(); box.querySelector('[name=roll]').focus(); return; }
+    if (b.dataset.act === 'cancel') { editing = null; draw(); return; }
+    try {
+      if (b.dataset.act === 'save') {
+        const row = b.closest('tr');
+        const v = (n) => row.querySelector(`[name=${n}]`).value;
+        const r = await call('POST', `students/${s.id}`, { roll: v('roll'), name: v('name'), seat: v('seat') });
+        flash = `Saved ${esc(v('name'))}. Student ID: <b>${esc(r.loginId)}</b>${r.loginId !== s.login_id ? ` (was ${esc(s.login_id)}: <a href="/slips?class=${id}&only=${s.id}" target="_blank">print a new slip</a>)` : ''}.`;
+      } else if (b.dataset.act === 'new-code') {
+        const r = await call('POST', `students/${b.dataset.id}/new-code`);
+        flash = `New code for <b>${esc(s.name)}</b>: <code>${fmtCode(r.code)}</code> — <a href="/slips?class=${id}&only=${b.dataset.id}" target="_blank">print their slip</a>`;
+      } else if (b.dataset.act === 'sign-out') {
+        await call('POST', `students/${b.dataset.id}/sign-out`);
+        flash = `${esc(s.name)} is signed out and unlocked. They can log in again now.`;
+      } else if (b.dataset.act === 'remove') {
+        await call('DELETE', `students/${b.dataset.id}`);
+        flash = `Removed ${esc(s.name)}.`;
+      }
+      render();
+    } catch (x) { alert(x.message); }
+  };
+  box.onkeydown = (e) => { if (e.key === 'Enter' && e.target.closest('tr.editing')) { e.preventDefault(); e.target.closest('tr').querySelector('[data-act=save]').click(); } };
+}
+
+function drawStudents(c, editing) {
+  const el = document.getElementById('students');
+  if (!el) return;
+  const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const status = (s) => [
+    s.online && `<span class="dot"></span> Logged in${s.pc ? ` on PC ${esc(s.pc)}` : ''}`,
+    s.flagged_at && `<span class="tag hot">Check</span> Someone else tried to log in as this student at ${time(s.flagged_at)}`,
+    s.locked && '<span class="tag hot">Locked</span> too many wrong codes',
+  ].filter(Boolean).join('<br>') || '<span class="muted">—</span>';
+  el.innerHTML = c.students.length ? `<div class="table-wrap"><table>
+    <tr><th>Roll</th><th>Name</th><th>Student ID</th><th>Seat</th><th>Secret code</th><th>Status</th><th></th></tr>
+    ${c.students.map((s) => s.id === editing ? `<tr class="editing">
+      <td><input name="roll" value="${esc(s.roll)}" maxlength="10" style="width:80px"></td>
+      <td><input name="name" value="${esc(s.name)}" maxlength="60"></td>
+      <td class="small muted">changes with the roll number</td>
+      <td><input name="seat" value="${esc(s.seat || '')}" maxlength="20" style="width:80px"></td>
+      <td colspan="2"></td>
+      <td class="actions"><button class="small" data-act="save" data-id="${s.id}">Save</button>
+        <button class="small secondary" data-act="cancel" data-id="${s.id}">Cancel</button></td></tr>` : `<tr${s.flagged_at ? ' class="warn"' : ''}>
+      <td>${esc(s.roll)}</td><td>${esc(s.name)}</td><td><code>${esc(s.login_id)}</code></td><td>${esc(s.seat || '')}</td>
+      <td><code>${showCodes ? fmtCode(s.code) : '•••-•••'}</code></td><td>${status(s)}</td>
+      <td class="actions">
+        <button class="small secondary" data-act="edit" data-id="${s.id}" title="Change name, roll number or seat">Edit</button>
+        <button class="small secondary" data-act="new-code" data-id="${s.id}" data-hold="the old code stops working">New code</button>
+        <button class="small secondary" data-act="sign-out" data-id="${s.id}" title="Ends their login and unlocks the account">Sign out / unlock</button>
+        <button class="small danger" data-act="remove" data-id="${s.id}" data-hold="removes ${esc(s.name)} and their test papers for good">Remove</button>
+      </td></tr>`).join('')}
+  </table></div>
+  <p class="muted small">Codes are hidden so they are safe on the big screen. Status refreshes every 20 seconds. New code and Remove need a press and hold.
+    Changing a roll number changes the Student ID, so print them a new slip.</p>`
+  : '<p class="muted">No students yet. Add them below.</p>';
+}
+
+// "23<TAB>Aarav Mehta" (Excel paste) or "23, Aarav Mehta" (CSV). Header rows like "Roll, Name" are skipped.
+// rows.bad lists the lines it could not read, so nothing vanishes silently.
+function parseList(text) {
+  const rows = [], bad = [];
+  const clean = (s) => s.split('\t')[0].trim().replace(/^"(.*)"$/, '$1').trim();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || /^\s*"?roll/i.test(line)) continue; // blank or header row
+    const cut = line.includes('\t') ? line.indexOf('\t') : line.indexOf(',');
+    const r = cut < 0 ? {} : { roll: clean(line.slice(0, cut)), name: clean(line.slice(cut + 1)) };
+    if (r.roll && r.name) rows.push(r); else bad.push(line.trim());
+  }
+  return Object.assign(rows, { bad });
+}
+const badLines = (rows, what = 'name') => rows.bad.length ? `<br><span class="small">Could not read ${rows.bad.length} line${rows.bad.length === 1 ? '' : 's'} (each needs a roll number and a ${what}): ${rows.bad.slice(0, 5).map(esc).join('; ')}</span>` : '';
+
+// ---------- start ----------
+api('GET', 'teacher/me').then((t) => { me = t; }, () => { me = null; }).then(render);
+</script>
+</body>
+</html>

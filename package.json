@@ -1,0 +1,17 @@
+{
+  "name": "class-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev",
+    "deploy": "wrangler pages deploy --branch main",
+    "db:migrate": "wrangler d1 migrations apply ctest-db --remote",
+    "db:migrate:local": "wrangler d1 migrations apply ctest-db --local",
+    "admin": "node scripts/admin.mjs",
+    "check": "node scripts/check.mjs",
+    "perf": "node scripts/perf.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.169.1"
+  }
+}

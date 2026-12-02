@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LabPaper (offline)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<!-- Offline pack: the teacher page fills in PACK and inlines style.css, then this file goes on a USB stick.
+     Each student's paper is encrypted with their login code + the PIN the teacher shows on the board. No answers are in this file. -->
+<main><div class="card narrow" id="app"></div></main>
+<div id="warning" class="overlay" hidden></div>
+<script>
+const PACK = null;
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const norm = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const enc = new TextEncoder();
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const hashId = async (id) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode('ct|' + norm(id))))].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+const main = document.querySelector('main');
+const screen = (html, cls = 'narrow') => { main.innerHTML = `<div class="card ${cls}">${html}</div>`; };
+const store = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+let me, st, key, loop, disarm;
+const save = () => store.set(key, st);
+const event = (what) => st.events.push({ t: Math.floor(Date.now() / 1000), what });
+
+async function unlock(d) {
+  const entry = PACK.papers.find((p) => p.k === d.k);
+  if (!entry) throw new Error('This Student ID is not in this pack. Check it, or ask your teacher.');
+  const base = await crypto.subtle.importKey('raw', enc.encode(`${norm(d.loginId)}|${norm(d.code)}|${d.pin.replace(/\D/g, '')}`), 'PBKDF2', false, ['deriveKey']);
+  const aes = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(entry.salt), iterations: PACK.iterations },
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  try {
+    return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(entry.iv) }, aes, unb64(entry.data))));
+  } catch { throw new Error('Wrong secret code or PIN. Your teacher shows the PIN on the board.'); }
+}
+
+function showLogin() {
+  screen(`<form id="login">
+      <span class="eyebrow">Offline test</span>
+      <h1>${esc(PACK.title)}</h1>
+      <p class="muted"> Log in with your slip and the <b>PIN</b> your teacher shows on the board.</p>
+      <label>Student ID <input name="loginId" autocomplete="off" required></label>
+      <label>Secret code <input name="code" autocomplete="off" required></label>
+      <label>PIN from the board <input class="code-input" name="pin" inputmode="numeric" autocomplete="off" required></label>
+      <p class="error"></p>
+      <button class="big wide-btn">Start</button>
+    </form>`);
+  const form = document.getElementById('login');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button'), err = form.querySelector('.error');
+    btn.disabled = true; err.textContent = 'Opening your paper…';
+    try {
+      const d = Object.fromEntries(new FormData(form));
+      me = await unlock({ ...d, k: await hashId(d.loginId) });
+      key = `ct_offline_${PACK.testId}_${me.attemptId}`;
+      st = store.get(key);
+      if (st?.done) return showFinished();
+      if (st) {
+        event('reopened the test (page closed or reloaded)');
+        st.strikes++;
+        save();
+        return PACK.maxStrikes && st.strikes >= PACK.maxStrikes ? finish('strikes') : showPaper();
+      }
+      st = { answers: {}, strikes: 0, events: [], startedAt: null, done: false, reason: null };
+      showRules();
+    } catch (x) { err.textContent = x.message; btn.disabled = false; }
+  };
+}
+
+function showRules() {
+  screen(`<span class="eyebrow">Rules</span><h1>${esc(PACK.title)}</h1><p class="muted">${esc(me.name)} · ${esc(me.loginId)}</p>
+    <h2>Read these before you start</h2>
+    <ol class="rules">
+      <li>You have <b>${PACK.durationMin} minutes</b> from when you press the button below.</li>
+      <li>The test runs in <b>fullscreen</b>. Do not switch windows, open other apps, or leave fullscreen.</li>
+      <li>Each time you leave the test you get a <b>warning</b>. Your teacher sees every warning.
+        ${PACK.maxStrikes ? `On warning <b>${PACK.maxStrikes}</b> your paper is <b>submitted automatically</b>.` : ''}</li>
+      <li><b>Do not close this page.</b> Opening it again counts as a warning.</li>
+      <li>When you submit, an <b>answer file</b> is saved on this PC. Tell your teacher.</li>
+    </ol>
+    <button id="agree" class="big wide-btn">I agree — start in fullscreen</button>`);
+  document.getElementById('agree').onclick = () => {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    st.startedAt = Date.now();
+    event('started');
+    save();
+    showPaper();
+  };
+}
+
+function showPaper() {
+  const ends = st.startedAt + PACK.durationMin * 60000; // ponytail: this PC's clock; can't be checked without internet
+  if (Date.now() >= ends) return finish('time');
+  screen(`<div class="exam-head">
+      <div><b>${esc(PACK.title)}</b><br><span class="small muted">${esc(me.name)} · ${esc(me.loginId)}</span></div>
+      <div class="center"><div id="clock" class="clock"></div><div class="small muted">Answers saved on this PC</div></div>
+    </div>
+    <form id="paper" autocomplete="off">
+      ${me.items.map((q, i) => `<div class="question">
+        <p><span class="qn">Q${String(i + 1).padStart(2, '0')}</span> <span style="white-space:pre-wrap">${esc(q.text)}</span> <span class="muted small">(${q.marks} mark${q.marks === 1 ? '' : 's'})</span></p>
+        ${q.type === 'mcq'
+          ? q.options.map((o, k) => `<label class="option"><input type="radio" name="${q.id}" value="${k}" ${String(st.answers[q.id]) === String(k) ? 'checked' : ''}> ${esc(o)}</label>`).join('')
+          : `<textarea name="${q.id}" rows="4" spellcheck="false" placeholder="Type your answer">${esc(st.answers[q.id] ?? '')}</textarea>`}
+      </div>`).join('')}
+    </form>
+    <div class="center" style="margin-top:28px">
+      <button id="submitBtn" class="big">Submit paper</button>
+      <div id="confirmBox" hidden><p><b>Submit your paper now?</b> You cannot change your answers afterwards.</p>
+        <button id="yes">Yes, submit</button> <button class="secondary" id="no">No, go back</button></div>
+    </div>`, 'paper');
+  const form = document.getElementById('paper');
+  form.addEventListener('input', () => { st.answers = Object.fromEntries(new FormData(form)); save(); });
+  const tick = () => {
+    const left = Math.max(0, Math.round((ends - Date.now()) / 1000));
+    const clock = document.getElementById('clock');
+    clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    clock.classList.toggle('low', left <= 60);
+    if (!left) finish('time');
+  };
+  tick();
+  loop = setInterval(tick, 1000);
+  const submitBtn = document.getElementById('submitBtn'), box = document.getElementById('confirmBox');
+  submitBtn.onclick = () => { submitBtn.hidden = true; box.hidden = false; };
+  document.getElementById('no').onclick = () => { submitBtn.hidden = false; box.hidden = true; };
+  document.getElementById('yes').onclick = () => finish('student');
+  disarm = guard();
+}
+
+function guard() {
+  let last = 0, wasFull = !!document.fullscreenElement, leaving = false;
+  addEventListener('pagehide', () => { leaving = true; }); // closing/reloading counts once, as "reopened", when they come back
+  const warn = document.getElementById('warning');
+  const strike = (what) => {
+    if (Date.now() - last < 2000 || st.done || leaving) return;
+    last = Date.now();
+    st.strikes++;
+    event(what);
+    save();
+    if (PACK.maxStrikes && st.strikes >= PACK.maxStrikes) return finish('strikes');
+    warn.hidden = false;
+    warn.innerHTML = `<div class="card narrow center"><span class="eyebrow">Warning</span><h1>You left the test</h1><p>You ${esc(what)}.<br>Your teacher will see this.</p>
+      <p class="muted">This is warning <b>${st.strikes}</b>.${PACK.maxStrikes ? ` On warning <b>${PACK.maxStrikes}</b> your paper is submitted automatically.` : ''}</p>
+      <button id="back">Return to the test</button></div>`;
+    document.getElementById('back').onclick = () => { warn.hidden = true; document.documentElement.requestFullscreen?.().catch(() => {}); };
+  };
+  const onHidden = () => { if (document.hidden) strike('switched window or minimised'); };
+  const onBlur = () => strike('clicked outside the test window');
+  const onFull = () => { if (wasFull && !document.fullscreenElement) strike('left fullscreen'); wasFull = !!document.fullscreenElement; };
+  const block = (e) => e.preventDefault();
+  const onKey = (e) => { if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && ['r', 'p', 's', 'u', 'o'].includes(e.key.toLowerCase()))) e.preventDefault(); };
+  const onLeave = (e) => { e.preventDefault(); e.returnValue = ''; };
+  const kinds = ['contextmenu', 'copy', 'cut', 'paste', 'drop'];
+  document.addEventListener('visibilitychange', onHidden);
+  window.addEventListener('blur', onBlur);
+  document.addEventListener('fullscreenchange', onFull);
+  kinds.forEach((t) => document.addEventListener(t, block));
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('beforeunload', onLeave);
+  return () => {
+    document.removeEventListener('visibilitychange', onHidden);
+    window.removeEventListener('blur', onBlur);
+    document.removeEventListener('fullscreenchange', onFull);
+    kinds.forEach((t) => document.removeEventListener(t, block));
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('beforeunload', onLeave);
+    warn.hidden = true;
+  };
+}
+
+function finish(reason) {
+  clearInterval(loop);
+  if (disarm) { disarm(); disarm = null; }
+  const form = document.getElementById('paper');
+  if (form) st.answers = Object.fromEntries(new FormData(form));
+  if (!st.done) { st.done = true; st.reason = reason; event({ student: 'submitted', time: 'time ran out', strikes: 'auto-submitted for cheating' }[reason]); }
+  save();
+  showFinished();
+  saveFile();
+}
+
+function saveFile() {
+  const data = { kind: 'classtest-answers', testId: PACK.testId, attemptId: me.attemptId, loginId: me.loginId, name: me.name,
+    answers: st.answers, strikes: st.strikes, events: st.events, reason: st.reason };
+  const a = Object.assign(document.createElement('a'), {
+    href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })),
+    download: `answers-${norm(me.loginId)}.json`,
+  });
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function showFinished() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  const why = { student: 'You submitted your paper.', time: 'Time ran out. Your answers were submitted automatically.',
+    strikes: 'Your paper was submitted automatically because you left the test too many times.' }[st.reason] || '';
+  screen(`<span class="eyebrow">Done</span><h1>Paper submitted</h1><p>${why}</p>
+    <div class="status">Your answer file <b>answers-${esc(norm(me.loginId))}.json</b> is in this PC's <b>Downloads</b> folder.<br>Tell your teacher.</div>
+    <p class="small muted">File missing? <button class="link" id="again">Save the answer file again</button></p>`);
+  document.getElementById('again').onclick = saveFile;
+}
+
+if (!PACK) screen('<h1>Offline test</h1><p class="muted">This is the empty offline page. Teachers: download the offline pack from the test page instead.</p>');
+else if (!window.crypto?.subtle) screen('<p class="error">This browser is too old for the offline test. Open this file in Chrome, Edge or Firefox.</p>');
+else showLogin();
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 48" role="img" aria-label="LabPaper">
+  <!-- an exam sheet with a folded corner and a tick: the paper, marked -->
+  <path d="M5 1h20l14 14v28a4 4 0 0 1-4 4H5a4 4 0 0 1-4-4V5a4 4 0 0 1 4-4z" fill="#f3f1ea"/>
+  <path d="M25 1v10a4 4 0 0 0 4 4h10z" fill="#c8c3b4"/>
+  <rect x="8" y="10" width="11" height="3.2" rx="1.6" fill="#051daa" opacity=".3"/>
+  <rect x="8" y="17" width="16" height="3.2" rx="1.6" fill="#051daa" opacity=".3"/>
+  <path d="M9.5 31.5l6.5 6.5 14-15" fill="none" stroke="#1430d6" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

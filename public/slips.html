@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>Login slips</title>
+<!-- fonts load in the background: the page paints at once in the system font, then swaps -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap" onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap"></noscript>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="toolbar noprint">
+  <button onclick="print()">Print slips</button>
+  <span class="muted">Cut along the dashed lines and give each student their own slip.</span>
+</div>
+<div class="slips" id="grid"><p class="muted">Loading…</p></div>
+<script src="/app.js"></script>
+<script>
+const grid = document.getElementById('grid');
+const q = new URLSearchParams(location.search);
+api('GET', 'classes/' + Number(q.get('class'))).then((c) => {
+  const only = q.get('only');
+  const list = c.students.filter((s) => !only || String(s.id) === only);
+  document.title = `Login slips – ${c.name}`;
+  grid.innerHTML = list.map((s) => `
+    <div class="slip">
+      <div class="slip-head">CLASS TEST LOGIN</div>
+      <div>Website: <b>${esc(location.host)}</b></div>
+      <div>Name: <b>${esc(s.name)}</b> · Class ${esc(c.name)}</div>
+      <div>Student ID: <span class="big">${esc(s.login_id)}</span></div>
+      <div>Secret code: <span class="big">${fmtCode(s.code)}</span></div>
+      <div class="small">Keep this slip safe. Don't share your code.</div>
+    </div>`).join('') || '<p>No students in this class yet.</p>';
+}).catch((e) => {
+  grid.textContent = e.status === 401 ? 'Please log in on the teacher page first, then open this again.' : e.message;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>LabPaper · Teacher sign-up</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap" onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap"></noscript>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="page-title" aria-hidden="true"><span>00</span><b>Sign up</b></div>
+<main id="app">
+  <form class="card narrow solid" id="reg">
+    <div class="lockup"><img src="/logo.svg" alt="">LabPaper</div>
+    <span class="eyebrow">New teacher</span>
+    <h2>Create your teacher account.</h2>
+    <p class="muted small">An admin checks every sign-up. You can log in once your account is approved.</p>
+    <label>Full name <input name="fullName" maxlength="60" autocomplete="name" required></label>
+    <label>Email <input name="email" type="email" maxlength="100" autocomplete="email" required></label>
+    <label>Phone <span class="muted small">(optional)</span> <input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>
+    <label>Subject <span class="muted small">(optional)</span> <input name="subject" maxlength="60" placeholder="e.g. Computer Science"></label>
+    <label>About you <span class="muted small">(optional: classes you teach, so the admin knows you)</span> <textarea name="bio" maxlength="600" rows="3"></textarea></label>
+    <label>Username <span class="muted small">(to log in: letters, numbers, _ . -)</span> <input name="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]{3,32}" autocomplete="username" autocapitalize="off" required></label>
+    <label>Password <span class="muted small">(at least 8 characters)</span> <input name="password" type="password" minlength="8" autocomplete="new-password" required></label>
+    <label>Password again <input name="again" type="password" autocomplete="new-password" required></label>
+    <p class="error"></p>
+    <button class="big wide-btn">Sign up</button>
+  </form>
+  <p class="small center">Already have an account? <a href="/teacher">Teacher login</a></p>
+</main>
+<script src="/ui.js"></script>
+<script src="/vendor/gsap.js"></script>
+<script src="/motion.js"></script>
+<script src="/app.js"></script>
+<script>
+onSubmit('reg', async (d) => {
+  if (d.password !== d.again) throw new Error('The two passwords do not match.');
+  await api('POST', 'teacher/register', d);
+  document.getElementById('app').innerHTML = `
+    <section class="card narrow solid">
+      <span class="eyebrow">Sign-up received</span>
+      <h2>Thank you, ${esc(d.fullName)}.</h2>
+      <p>An admin will check your details and approve your account. After that, log in with the username <b>${esc(d.username.trim().toLowerCase())}</b> and the password you chose.</p>
+      <a class="btn" href="/teacher">Go to teacher login</a>
+    </section>`;
+});
+</script>
+</body>
+</html>

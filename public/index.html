@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>LabPaper</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- fonts load in the background: the page paints at once in the system font, then swaps -->
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap" onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..700&display=swap"></noscript>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="student">
+<div class="frame">
+  <aside class="rail" aria-hidden="true"><div class="rail-word">LabPaper<small>Computer lab · class tests</small></div></aside>
+  <nav class="index" aria-label="Steps">
+    <ol id="steps"><li>Log in<span>01</span></li><li>Join<span>02</span></li><li>Rules<span>03</span></li><li>Write<span>04</span></li><li>Submit<span>05</span></li></ol>
+    <div class="fact" id="fact"></div>
+  </nav>
+  <div class="stage"><main><div class="card narrow" id="app"><p class="muted">Loading…</p></div></main></div>
+</div>
+<div id="warning" class="overlay" hidden></div>
+<script src="/ui.js"></script>
+<script src="/vendor/gsap.js"></script>
+<script src="/motion.js"></script>
+<script src="/app.js"></script>
+<script>
+let app = document.getElementById('app');
+const main = document.querySelector('main');
+let me = null;
+let loop;            // the one repeating job of the current screen
+let disarm = null;   // removes anti-cheat listeners
+const stop = () => { clearInterval(loop); if (disarm) { disarm(); disarm = null; } };
+
+// Safe Exam Browser (the lockdown app) puts "SEB/<version>" in its user agent.
+const inSEB = /\bSEB\/\d/.test(navigator.userAgent);
+const query = new URLSearchParams(location.search);
+
+// Seat number from the desktop icon made by setup.bat (…/?pc=07); remembered on this PC.
+let pc = /^[A-Za-z0-9_-]{1,20}$/.test(query.get('pc') || '') && query.get('pc') !== '__PC__' ? query.get('pc') : null;
+try { if (pc) localStorage.setItem('pc', pc); else pc = localStorage.getItem('pc'); } catch { /* storage blocked: no seat number */ }
+
+// A code from a short link (ctlab.pages.dev/48213) survives the login step.
+if (query.get('t')) sessionStorage.setItem('code', query.get('t'));
+if (location.search) history.replaceState(null, '', '/');
+
+// cls: 'narrow' (default), '' for wide, 'paper' for the exam sheet. n: which step of the index is lit.
+function screen(html, cls = 'narrow', n = 0) {
+  main.innerHTML = `<div class="card ${cls}" id="app">${html}</div>`;
+  app = document.getElementById('app');
+  document.body.classList.toggle('writing', cls === 'paper');
+  if (n) document.querySelectorAll('#steps li').forEach((li, i) => { li.className = i + 1 === n ? 'on' : i + 1 < n ? 'done' : ''; });
+  document.getElementById('fact').innerHTML = [me && `${esc(me.name)}<br>${esc(me.loginId)}`, pc && `Seat PC ${esc(pc)}`]
+    .filter(Boolean).join('<br>') || 'Use the login slip your teacher gave you.';
+}
+
+// ---------- login & welcome ----------
+
+function showLogin() {
+  stop();
+  const code = sessionStorage.getItem('code');
+  screen(`
+    <form id="login">
+      <div class="lockup"><img src="/logo.svg" alt="">LabPaper</div>
+      <span class="eyebrow">01 — Log in</span>
+      <h1>Log in</h1>
+      <p class="muted">Type the two codes from your login slip.${code ? ` Test code <b>${esc(code)}</b> is ready.` : ''}</p>
+      <label>Student ID <input name="loginId" placeholder="e.g. 9B-23" autocomplete="off" autocapitalize="characters" required></label>
+      <label>Secret code <input name="code" placeholder="e.g. K7M-4PX" autocomplete="off" autocapitalize="characters" required></label>
+      <p class="error"></p>
+      <button class="big wide-btn">Log in</button>
+    </form>
+    <p class="small center"><a href="/teacher">Teacher login</a></p>`, 'narrow', 1);
+  onSubmit('login', async (d) => { me = await api('POST', 'student/login', { ...d, pc }); afterLogin(); });
+}
+
+async function afterLogin() {
+  try {
+    const { attemptId } = await api('GET', 'exam/current');
+    if (attemptId) return showRules(await api('GET', `exam/${attemptId}`));
+    const code = sessionStorage.getItem('code');
+    if (code) return await join(code);
+  } catch (e) {
+    if (e.status === 401) return showLogin();
+    sessionStorage.removeItem('code');
+    return showWelcome(e.message);
+  }
+  showWelcome();
+}
+
+function showWelcome(error = '') {
+  stop();
+  screen(`
+    <span class="eyebrow">02 — Join</span>
+    <div class="idcard" data-foil>
+      <span class="eyebrow">Student card</span>
+      <div class="name">${esc(me.name)}</div>
+      <div class="meta"><span>Student ID<b>${esc(me.loginId)}</b></span><span>Class<b>${esc(me.className)}</b></span></div>
+    </div>
+    <form id="codeForm">
+      <label>Test code (on the board) <input class="code-input" name="code" inputmode="numeric" placeholder="48213" autocomplete="off" required></label>
+      <p class="error">${esc(error)}</p>
+      <button class="big wide-btn">Join test</button>
+    </form>
+    <p class="center"><button class="link" id="out">Not you? Log out</button></p>`, 'narrow', 2);
+  onSubmit('codeForm', (d) => join(d.code));
+  document.getElementById('out').onclick = async () => { await api('POST', 'student/logout').catch(() => {}); sessionStorage.clear(); showLogin(); };
+  loop = setInterval(() => api('GET', 'student/me').catch((e) => { if (e.status === 401) showLogin(); }), 30000);
+}
+
+async function join(code) {
+  sessionStorage.removeItem('code');
+  showRules(await api('POST', 'exam/join', { code }));
+}
+
+// ---------- rules ----------
+
+function showRules(st) {
+  stop();
+  if (st.status === 'submitted' || st.testStatus === 'ended') return showFinished(st);
+  screen(`
+    <span class="eyebrow">03 — Rules</span>
+    <h1>${esc(st.title)}</h1>
+    <h2>Read these before you start</h2>
+    <ol class="rules">
+      <li>${st.endsAt
+        ? `Your timer is running: about <b>${Math.max(0, Math.round((st.endsAt - st.serverNow) / 60))} minutes</b> are left.`
+        : `You have <b>${st.durationMin} minutes</b>. Your own timer starts when your teacher lets you in, so you get the full time.`}</li>
+      ${inSEB ? '<li>You are in the <b>locked exam app</b>. Nothing else can be opened until you submit.</li>'
+        : '<li>The test runs in <b>fullscreen</b>. Do not switch tabs, open other windows or apps, or leave fullscreen.</li>'}
+      <li>Each time you leave the test you get a <b>warning</b> and your teacher sees it.
+        ${st.maxStrikes ? `On warning <b>${st.maxStrikes}</b> your paper is <b>submitted automatically</b>.` : ''}</li>
+      <li><b>Do not reload or close this page.</b> Your paper will be locked until your teacher unlocks it.</li>
+      <li>Copy, paste and right-click are turned off.</li>
+      <li>Your answers save by themselves every few seconds.</li>
+    </ol>
+    ${st.instructions ? `<div class="note"><b>From your teacher:</b> ${esc(st.instructions)}</div><br>` : ''}
+    <button id="agree" class="big wide-btn">${inSEB ? 'I agree — start' : 'I agree — start in fullscreen'}</button>`, 'narrow', 3);
+  document.getElementById('agree').onclick = () => {
+    // Don't wait for it: some browsers never answer. Not allowed → carry on without fullscreen. SEB is fullscreen already.
+    if (!inSEB) document.documentElement.requestFullscreen?.().catch(() => {});
+    route(st);
+  };
+}
+
+// ---------- waiting / pending / locked / finished ----------
+
+function route(st) {
+  if (st.status === 'submitted' || st.testStatus === 'ended') return showFinished(st);
+  if (st.status === 'writing') return loadPaper(st.attemptId);
+  const msg = {
+    waiting: ['You are in the waiting room.', `Stay on this page. Your teacher will let you in, and your ${st.durationMin}-minute timer starts then.`],
+    pending: ['Waiting for your teacher to let you in.', 'This is not your seat, so your teacher must let you in. Your timer starts then.'],
+    locked: ['Your paper is locked.', 'The paper was opened again (page reloaded, closed, or a different PC). Ask your teacher to unlock it. Your saved answers are safe.'],
+  }[st.status];
+  stop();
+  screen(`<span class="eyebrow">04 — ${{ waiting: 'Waiting room', pending: 'Waiting for approval', locked: 'Locked' }[st.status]}</span>
+    <h1>${esc(st.title)}</h1>${st.status === 'waiting' ? '<div class="deck" data-deck aria-hidden="true"></div>' : ''}
+    <div class="status">${msg[0]}</div><p class="center muted">${msg[1]}</p>`, 'narrow', 4);
+  loop = setInterval(async () => {
+    try { const s = await api('GET', `exam/${st.attemptId}`); if (s.status !== st.status || s.testStatus === 'ended') route(s); }
+    catch (e) { if (e.status === 401) showLogin(); if (e.status === 404) restarted(); }
+  }, 4000);
+}
+
+// The teacher pressed Retake: this paper is gone, join again for a new one.
+function restarted() {
+  stop();
+  sessionStorage.removeItem('code');
+  showWelcome('Your teacher has let you start again. Type the test code to get a new paper.');
+}
+
+const FINISH = {
+  student: 'You submitted your paper.',
+  time: 'Time ran out. Your answers were submitted automatically.',
+  strikes: 'Your paper was submitted automatically because you left the test too many times.',
+  teacher: 'Your teacher ended the test. Your answers were submitted.',
+};
+
+function showFinished(st) {
+  stop();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  document.getElementById('warning').hidden = true;
+  const close = inSEB ? '<p><a class="btn" href="/seb-quit">Close the exam app</a></p>' : '<p class="muted">You can close this page now.</p>';
+  screen(st.status === 'submitted'
+    ? `<span class="eyebrow">05 — Done</span><h1>Paper submitted</h1><p>${FINISH[st.submitReason] || ''}</p>
+      ${st.maxScore != null ? `<div class="status">Your marks: ${st.score} / ${st.maxScore}</div>${st.written ? '<p class="small muted center">Your teacher has not marked the written answers yet, so this may go up.</p>' : ''}` : ''}${close}`
+    : `<span class="eyebrow">05 — Done</span><h1>This test has ended</h1><p class="muted">You did not take part in it. Speak to your teacher.</p>${inSEB ? close : ''}`, 'narrow', 5);
+}
+
+// ---------- the paper ----------
+
+async function loadPaper(attemptId) {
+  stop();
+  let p;
+  try { p = await api('GET', `exam/${attemptId}/paper`); }
+  catch (e) { return e.status === 401 ? showLogin() : e.status === 404 ? restarted() : screen(`<p class="error">${esc(e.message)}</p>`); }
+  if (!p.items) return route(p);
+  showPaper(p);
+}
+
+function showPaper(p) {
+  screen(`
+    <div class="exam-head">
+      <div><b>${esc(p.title)}</b><br><span class="small muted">${esc(me.name)} · ${esc(me.loginId)}</span></div>
+      <div class="center"><div id="clock" class="clock"></div><div id="saved" class="small muted">All answers saved</div></div>
+    </div>
+    <form id="paper" autocomplete="off">
+      ${p.items.map((q, i) => `<div class="question">
+        <p><span class="qn">Q${String(i + 1).padStart(2, '0')}</span> <span style="white-space:pre-wrap">${esc(q.text)}</span> <span class="muted small">(${q.marks} mark${q.marks === 1 ? '' : 's'})</span></p>
+        ${q.type === 'mcq'
+          ? q.options.map((o, k) => `<label class="option"><input type="radio" name="${q.id}" value="${k}" ${q.answer === k ? 'checked' : ''}> ${esc(o)}</label>`).join('')
+          : `<textarea name="${q.id}" rows="4" spellcheck="false" placeholder="Type your answer">${esc(q.answer)}</textarea>`}
+      </div>`).join('')}
+    </form>
+    <div class="center" style="margin-top:28px">
+      <button id="submitBtn" class="big" data-hold="submits your paper">Hold to submit paper</button>
+      <span class="hold-hint">Press and hold. You cannot change your answers afterwards.</span>
+    </div>`, 'paper', 4);
+
+  const form = document.getElementById('paper');
+  const answers = () => Object.fromEntries(new FormData(form));
+  const saved = document.getElementById('saved');
+  let dirty = false, busy = false, finished = false, wantSubmit = false;
+  form.addEventListener('input', () => { dirty = true; saved.textContent = 'Saving…'; });
+
+  const handle = (st) => {
+    if (st.endsAt) p.endsAt = st.endsAt; // the teacher may have given extra time
+    if (st.status !== 'writing' && !finished) { finished = true; route(st); }
+  };
+  const sync = async (path = 'save') => {
+    if (finished) return;
+    if (busy) { if (path === 'submit') wantSubmit = true; return; } // don't lose a submit while a save is running
+    busy = true;
+    const wasDirty = dirty;
+    dirty = false;
+    try {
+      const st = await api('POST', `exam/${p.attemptId}/${path}`, { answers: answers() });
+      if (!dirty) saved.textContent = 'All answers saved';
+      handle(st);
+    } catch (e) {
+      dirty = dirty || wasDirty;
+      saved.textContent = 'Not saved — check the connection';
+      if (e.status === 401) { finished = true; showLogin(); }
+      if (e.status === 404) { finished = true; restarted(); }
+    } finally {
+      busy = false;
+      if (wantSubmit) { wantSubmit = false; sync('submit'); }
+    }
+  };
+
+  // Clock follows the server's time, not this computer's.
+  const skew = p.serverNow * 1000 - Date.now();
+  let n = 0;
+  const tick = () => {
+    const left = Math.max(0, Math.round((p.endsAt * 1000 - Date.now() - skew) / 1000));
+    const clock = document.getElementById('clock');
+    if (clock) {
+      clock.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+      clock.classList.toggle('low', left <= 60);
+    }
+    if (left === 0) return sync('submit');
+    if (++n % 10 === 0) sync(); // save (or just check in) every 10 seconds
+  };
+  tick();
+  loop = setInterval(tick, 1000);
+
+  document.getElementById('submitBtn').onclick = () => sync('submit'); // ui.js lets the click through only after a full hold
+
+  disarm = guard(p, handle);
+}
+
+// ---------- anti-cheat ----------
+
+function guard(p, handle) {
+  let last = 0;
+  let wasFull = !!document.fullscreenElement;
+  const warn = document.getElementById('warning');
+
+  const strike = async (what) => {
+    if (Date.now() - last < 2000) return; // one action often fires several events
+    last = Date.now();
+    warn.hidden = false;
+    warn.innerHTML = `<div class="card narrow center"><span class="eyebrow">Warning</span><h1>You left the test</h1><p>You ${esc(what)}.<br>Your teacher has been told.</p>
+      <p id="strikeInfo" class="muted">Checking…</p><button id="back">Return to the test</button></div>`;
+    document.getElementById('back').onclick = () => {
+      warn.hidden = true;
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    };
+    try {
+      const st = await api('POST', `exam/${p.attemptId}/strike`, { what });
+      const info = document.getElementById('strikeInfo');
+      if (info) info.innerHTML = st.maxStrikes
+        ? `This is warning <b>${st.strikes}</b>. On warning <b>${st.maxStrikes}</b> your paper is submitted automatically.`
+        : `This is warning <b>${st.strikes}</b>.`;
+      handle(st);
+    } catch {}
+  };
+
+  const onHidden = () => { if (document.hidden) strike('switched tab or minimised the window'); };
+  const onBlur = () => strike('clicked outside the test window');
+  const onFull = () => {
+    if (wasFull && !document.fullscreenElement) strike('left fullscreen');
+    wasFull = !!document.fullscreenElement;
+  };
+  const block = (e) => e.preventDefault();
+  const onKey = (e) => {
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && ['r', 'p', 's', 'u'].includes(e.key.toLowerCase()))) e.preventDefault();
+  };
+  const onLeave = (e) => { e.preventDefault(); e.returnValue = ''; };
+
+  document.addEventListener('visibilitychange', onHidden);
+  // In SEB nothing else can open, and its own taskbar (clock, Wi-Fi) would trigger false warnings.
+  if (!inSEB) window.addEventListener('blur', onBlur);
+  if (!inSEB) document.addEventListener('fullscreenchange', onFull);
+  ['contextmenu', 'copy', 'cut', 'paste', 'drop'].forEach((t) => document.addEventListener(t, block));
+  document.addEventListener('keydown', onKey);
+  window.addEventListener('beforeunload', onLeave);
+
+  return () => {
+    document.removeEventListener('visibilitychange', onHidden);
+    window.removeEventListener('blur', onBlur);
+    document.removeEventListener('fullscreenchange', onFull);
+    ['contextmenu', 'copy', 'cut', 'paste', 'drop'].forEach((t) => document.removeEventListener(t, block));
+    document.removeEventListener('keydown', onKey);
+    window.removeEventListener('beforeunload', onLeave);
+    warn.hidden = true;
+  };
+}
+
+// ---------- start ----------
+api('GET', 'student/me').then((s) => { me = s; afterLogin(); }, showLogin);
+</script>
+</body>
+</html>
