@@ -169,6 +169,16 @@ async function showProfile() {
       <h2>My details</h2>
       <form id="prof">${profileFields(p)}<p class="error"></p><button>Save details</button></form>
     </section>
+    <section class="card">
+      <h2>Signature <span class="muted small">printed at the foot of every answer sheet, and on the sheets emailed to parents</span></h2>
+      <div class="sig-box" id="sigPreview">${p.signature ? `<img src="${esc(p.signature)}" alt="Your signature">` : '<span class="muted small">No signature yet.</span>'}</div>
+      <p class="small muted">Sign in dark ink on white paper and take a photo, or use a scan. The white background is removed and the picture is cropped to the ink.</p>
+      <div class="row" style="align-items:center">
+        <input type="file" id="sigFile" accept="image/png,image/jpeg,image/webp">
+        ${p.signature ? '<button type="button" class="small danger" id="sigDel" data-hold="removes your signature from answer sheets">Remove</button>' : ''}
+      </div>
+      <p class="error" id="sigErr"></p>
+    </section>
     <section class="card" id="pwBox"></section>`;
   onSubmit('prof', async (x) => {
     await call('POST', 'teacher/profile', x);
@@ -176,7 +186,45 @@ async function showProfile() {
     flash = 'Details saved.';
     render();
   });
+  document.getElementById('sigFile').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      await call('POST', 'teacher/signature', { image: await signatureImage(f) });
+      flash = 'Signature saved. It now prints on your answer sheets.';
+      render();
+    } catch (x) { document.getElementById('sigErr').textContent = x.message; }
+  };
+  const del = document.getElementById('sigDel');
+  if (del) del.onclick = async () => { await call('POST', 'teacher/signature', { image: null }); flash = 'Signature removed.'; render(); };
   passwordForm(document.getElementById('pwBox'));
+}
+
+// Photo of a signature → small transparent PNG: near-white paper becomes see-through, then it is cropped to the ink and shrunk.
+// ponytail: a fixed brightness cut-off; a photo in dim light may keep a grey haze, so sign on white paper in good light.
+async function signatureImage(file) {
+  const img = await createImageBitmap(file).catch(() => { throw new Error('That file is not a picture. Choose a PNG or JPEG.'); });
+  const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
+  const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * scale), height: Math.round(img.height * scale) });
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height), px = d.data;
+  let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+  for (let i = 0; i < px.length; i += 4) {
+    const light = (px[i] + px[i + 1] + px[i + 2]) / 3;
+    px[i + 3] = light > 185 ? 0 : Math.min(px[i + 3], Math.round(((185 - light) / 60) * 255)); // soft edge between ink and paper
+    if (px[i + 3] > 40) {
+      const x = (i / 4) % c.width, y = Math.floor(i / 4 / c.width);
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+    }
+  }
+  if (x1 < 0) throw new Error('No ink found in that picture. Sign in dark ink on white paper.');
+  g.putImageData(d, 0, 0);
+  const pad = 6, w = x1 - x0 + 1 + pad * 2, hgt = y1 - y0 + 1 + pad * 2;
+  const fit = Math.min(1, 480 / w, 160 / hgt);
+  const out = Object.assign(document.createElement('canvas'), { width: Math.round(w * fit), height: Math.round(hgt * fit) });
+  out.getContext('2d').drawImage(c, x0 - pad, y0 - pad, w, hgt, 0, 0, out.width, out.height);
+  return out.toDataURL('image/png');
 }
 
 // ---------- teachers (admins) ----------

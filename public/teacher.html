@@ -234,9 +234,10 @@ async function showClass(id) {
     <section class="card">
       <h2>Add students</h2>
       <form id="add">
-        <p class="muted small">In Excel, select the <b>Roll number</b> and <b>Name</b> columns, copy, and paste below. One student per line.
-          You can also type <code>23, Aarav Mehta</code> or choose a CSV file.</p>
-        <textarea name="list" rows="8" placeholder="1&#9;Aarav Mehta&#10;2&#9;Diya Sharma&#10;3, Kabir Singh"></textarea>
+        <p class="muted small">In Excel, select the <b>Roll number</b> and <b>Name</b> columns (and a <b>Parent email</b> column if you have one), copy, and paste below.
+          One student per line. You can also type <code>23, Aarav Mehta, parent@example.com</code> or choose a CSV file.
+          Pasting a student who is already in the class with an email just sets their parent email.</p>
+        <textarea name="list" rows="8" placeholder="1&#9;Aarav Mehta&#9;mehta.family@example.com&#10;2&#9;Diya Sharma&#10;3, Kabir Singh, kabir.parent@example.com"></textarea>
         <div style="margin-top:12px"><input type="file" id="csv" accept=".csv,.txt"></div>
         <p><button>Add students</button></p>
         <p class="error"></p>
@@ -298,7 +299,7 @@ async function showClass(id) {
     const rows = parseList(d.list);
     if (!rows.length) throw new Error('Nothing to add. Paste roll numbers and names first.');
     const r = await call('POST', `classes/${id}/students`, { rows });
-    flash = `Added ${r.added} student${r.added === 1 ? '' : 's'}.` +
+    flash = `Added ${r.added} student${r.added === 1 ? '' : 's'}.` + (r.updated ? ` Set the parent email for ${r.updated} already in the class.` : '') +
       (r.skipped.length ? `<br><span class="small">Skipped ${r.skipped.length}: ${r.skipped.map(esc).join('; ')}</span>` : '') + badLines(rows);
     render();
   });
@@ -315,7 +316,7 @@ async function showClass(id) {
       if (b.dataset.act === 'save') {
         const row = b.closest('tr');
         const v = (n) => row.querySelector(`[name=${n}]`).value;
-        const r = await call('POST', `students/${s.id}`, { roll: v('roll'), name: v('name'), seat: v('seat') });
+        const r = await call('POST', `students/${s.id}`, { roll: v('roll'), name: v('name'), seat: v('seat'), parentEmail: v('parentEmail') });
         flash = `Saved ${esc(v('name'))}. Student ID: <b>${esc(r.loginId)}</b>${r.loginId !== s.login_id ? ` (was ${esc(s.login_id)}: <a href="/slips?class=${id}&only=${s.id}" target="_blank">print a new slip</a>)` : ''}.`;
       } else if (b.dataset.act === 'new-code') {
         const r = await call('POST', `students/${b.dataset.id}/new-code`);
@@ -343,19 +344,20 @@ function drawStudents(c, editing) {
     s.locked && '<span class="tag hot">Locked</span> too many wrong codes',
   ].filter(Boolean).join('<br>') || '<span class="muted">—</span>';
   el.innerHTML = c.students.length ? `<div class="table-wrap"><table>
-    <tr><th>Roll</th><th>Name</th><th>Student ID</th><th>Seat</th><th>Secret code</th><th>Status</th><th></th></tr>
+    <tr><th>Roll</th><th>Name</th><th>Parent email</th><th>Student ID</th><th>Seat</th><th>Secret code</th><th>Status</th><th></th></tr>
     ${c.students.map((s) => s.id === editing ? `<tr class="editing">
       <td><input name="roll" value="${esc(s.roll)}" maxlength="10" style="width:80px"></td>
       <td><input name="name" value="${esc(s.name)}" maxlength="60"></td>
+      <td><input name="parentEmail" type="email" value="${esc(s.parent_email || '')}" maxlength="100" placeholder="parent@example.com"></td>
       <td class="small muted">changes with the roll number</td>
       <td><input name="seat" value="${esc(s.seat || '')}" maxlength="20" style="width:80px"></td>
       <td colspan="2"></td>
       <td class="actions"><button class="small" data-act="save" data-id="${s.id}">Save</button>
         <button class="small secondary" data-act="cancel" data-id="${s.id}">Cancel</button></td></tr>` : `<tr${s.flagged_at ? ' class="warn"' : ''}>
-      <td>${esc(s.roll)}</td><td>${esc(s.name)}</td><td><code>${esc(s.login_id)}</code></td><td>${esc(s.seat || '')}</td>
+      <td>${esc(s.roll)}</td><td>${esc(s.name)}</td><td class="small">${s.parent_email ? esc(s.parent_email) : '<span class="muted">—</span>'}</td><td><code>${esc(s.login_id)}</code></td><td>${esc(s.seat || '')}</td>
       <td><code>${showCodes ? fmtCode(s.code) : '•••-•••'}</code></td><td>${status(s)}</td>
       <td class="actions">
-        <button class="small secondary" data-act="edit" data-id="${s.id}" title="Change name, roll number or seat">Edit</button>
+        <button class="small secondary" data-act="edit" data-id="${s.id}" title="Change name, roll number, parent email or seat">Edit</button>
         <button class="small secondary" data-act="new-code" data-id="${s.id}" data-hold="the old code stops working">New code</button>
         <button class="small secondary" data-act="sign-out" data-id="${s.id}" title="Ends their login and unlocks the account">Sign out / unlock</button>
         <button class="small danger" data-act="remove" data-id="${s.id}" data-hold="removes ${esc(s.name)} and their test papers for good">Remove</button>
@@ -366,7 +368,8 @@ function drawStudents(c, editing) {
   : '<p class="muted">No students yet. Add them below.</p>';
 }
 
-// "23<TAB>Aarav Mehta" (Excel paste) or "23, Aarav Mehta" (CSV). Header rows like "Roll, Name" are skipped.
+// "23<TAB>Aarav Mehta" (Excel paste) or "23, Aarav Mehta" (CSV), with an optional parent email anywhere after the roll number.
+// Header rows like "Roll, Name" are skipped.
 // rows.bad lists the lines it could not read, so nothing vanishes silently.
 function parseList(text) {
   const rows = [], bad = [];
@@ -374,7 +377,8 @@ function parseList(text) {
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim() || /^\s*"?roll/i.test(line)) continue; // blank or header row
     const cut = line.includes('\t') ? line.indexOf('\t') : line.indexOf(',');
-    const r = cut < 0 ? {} : { roll: clean(line.slice(0, cut)), name: clean(line.slice(cut + 1)) };
+    const rest = line.slice(cut + 1), email = (rest.match(/[^\s,;"<>]+@[^\s,;"<>]+\.[^\s,;"<>]+/) || [''])[0];
+    const r = cut < 0 ? {} : { roll: clean(line.slice(0, cut)), name: clean(rest.replace(email, '').replace(/^[,;\s]+/, '')).replace(/[,;\s]+$/, ''), email };
     if (r.roll && r.name) rows.push(r); else bad.push(line.trim());
   }
   return Object.assign(rows, { bad });

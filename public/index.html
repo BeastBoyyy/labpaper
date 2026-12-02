@@ -54,22 +54,24 @@ function screen(html, cls = 'narrow', n = 0) {
 
 // ---------- login & welcome ----------
 
-function showLogin() {
+async function showLogin() {
   stop();
   const code = sessionStorage.getItem('code');
+  // The test link of a "Student ID only" test: no secret code box.
+  const idOnly = code && /^\d{5}$/.test(code) && (await api('GET', `exam/entry/${code}`).catch(() => ({}))).idOnly;
   screen(`
     <form id="login">
       <div class="lockup"><img src="/logo.svg" alt="">LabPaper</div>
       <span class="eyebrow">01 — Log in</span>
       <h1>Log in</h1>
-      <p class="muted">Type the two codes from your login slip.${code ? ` Test code <b>${esc(code)}</b> is ready.` : ''}</p>
+      <p class="muted">${idOnly ? `Type your Student ID to join test <b>${esc(code)}</b>.` : `Type the two codes from your login slip.${code ? ` Test code <b>${esc(code)}</b> is ready.` : ''}`}</p>
       <label>Student ID <input name="loginId" placeholder="e.g. 9B-23" autocomplete="off" autocapitalize="characters" required></label>
-      <label>Secret code <input name="code" placeholder="e.g. K7M-4PX" autocomplete="off" autocapitalize="characters" required></label>
+      ${idOnly ? '' : '<label>Secret code <input name="code" placeholder="e.g. K7M-4PX" autocomplete="off" autocapitalize="characters" required></label>'}
       <p class="error"></p>
       <button class="big wide-btn">Log in</button>
     </form>
     <p class="small center"><a href="/teacher">Teacher login</a></p>`, 'narrow', 1);
-  onSubmit('login', async (d) => { me = await api('POST', 'student/login', { ...d, pc }); afterLogin(); });
+  onSubmit('login', async (d) => { me = await api('POST', 'student/login', { ...d, pc, ...(idOnly ? { test: code } : {}) }); afterLogin(); });
 }
 
 async function afterLogin() {

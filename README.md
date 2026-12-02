@@ -55,9 +55,9 @@
 
 | | For the teacher | For the student |
 |---|---|---|
-| **Before** | Classes from a pasted list, printable login slips, a question bank (typed, photo or PDF, Excel, AI-drafted), collections of past papers, scheduled tests | One login slip with two codes |
+| **Before** | Classes from a pasted list (with parents' emails), printable login slips, a question bank (typed, photo or PDF, Excel, AI-drafted), collections of past papers, scheduled tests, a signature for the answer sheets | One login slip with two codes, or just the Student ID on a test's link if the teacher allows it |
 | **During** | A live board, admitting students one by one or all at once, extra time per student or for everyone, unlocking, submitting for a student, a retake | Fullscreen paper, shuffled questions and options, autosave every 10 s, a local backup in the browser, hold-to-submit |
-| **After** | Auto-marked MCQs, AI-suggested marks for written answers, a marks book per class, printable answer sheets, copying a test | The score, if the teacher chose to show it |
+| **After** | Auto-marked MCQs, AI-suggested marks for written answers (a dial from very lenient to very strict), a marks book per class, printable signed answer sheets, copying a test | The score, if the teacher chose to show it. Their parents get the marked answer sheet by email, with a short AI review of the writing, thinking and answers and what to improve. |
 | **No internet** | An offline pack on a USB stick, with each paper encrypted by the student's code and a PIN. Answers are uploaded afterwards. | The same paper, opened from the stick |
 
 ## ✦ How it works
@@ -237,7 +237,21 @@ npm run admin                                    # creates the first (owner) acc
 npm run deploy
 ```
 
-Workers AI has no key; the `[ai]` binding in `wrangler.toml` is all it needs. Its free allowance is 10,000 neurons a day, which is plenty for drafting questions and suggesting marks.
+Workers AI has no key; the `[ai]` binding in `wrangler.toml` is all it needs. Its free allowance is 10,000 neurons a day, which is plenty for drafting questions, suggesting marks and the short reviews in parent emails (about 100 each).
+
+</details>
+
+<details>
+<summary><b>Emails to parents (optional)</b></summary>
+
+Marked answer sheets go to parents through [Brevo](https://www.brevo.com) (free: 300 emails a day). Make a free account, verify the address the emails come from (Senders, domains & dedicated IPs), create an API key (SMTP & API), then:
+
+```bash
+npx wrangler pages secret put BREVO_API_KEY      # paste the key
+npx wrangler pages secret put MAIL_FROM          # the verified sender address
+```
+
+Without them the site works as before and the email buttons say *"Email is not set up for this site yet"*. A paper is emailed when the teacher saves marks and every question has one, or with **Email parent now** / **Email parents** on the test. Parents can reply straight to the teacher.
 
 </details>
 
@@ -260,6 +274,7 @@ Every push runs [`.github/workflows/test.yml`](.github/workflows/test.yml). It b
 | `collections` | Collections, picking from them, edits and deletes |
 | `integrity` | Frozen papers survive edits. Two submits at once store the marked answers. Six simultaneous warnings all count. Timed-out papers appear everywhere. A class can't move mid-test. Teachers who own collections can be deleted. |
 | `audit` | 240 access checks: every route × every role × someone else's data |
+| `parents` | Parent emails on the class, the strictness dial, the answer-sheet email (sent once, only when fully marked, escaped, signed, failures recorded) against a stand-in Brevo, signatures, and "Student ID only" test links |
 | `load` | 40 students joining, saving and submitting at once, with no errors |
 
 ```bash
@@ -277,6 +292,7 @@ The API suites refuse to run against anything other than `localhost` unless `LIV
 | **Sessions** | Random 256-bit tokens in `HttpOnly; Secure; SameSite=Strict` cookies. Teachers get 8 hours. Expired sessions are pruned on each login. |
 | **Access** | Every query is scoped to the teacher who owns the data, and `audit` checks that every route keeps it that way. |
 | **Student codes** | Short codes printed on slips, so a teacher can read one out and reissue it. They are stored as given, so they can be printed again. |
+| **Student ID only** | Optional per test, off by default. On that test's link a student logs in with just their Student ID, and the login works for that one test only. Anyone who knows a classmate's ID can use it, so keep the waiting room on (or seat lock) and check faces. |
 | **Seat lock** | Optional per test. Each student may only write on the PC set as their seat, and anyone on another PC needs the teacher's OK. |
 
 ## ✦ Honest limits
@@ -286,7 +302,8 @@ LabPaper is built for a teacher standing in the room, not for a high-stakes exam
 - **The anti-cheat is client-side.** Fullscreen, tab-switch and copy/paste detection run in the student's browser, so a determined student with developer tools can get round them. That is why the student page says *"your teacher sees each time you leave it"*, not *"you can't leave"*. The teacher in the room is the real control.
 - **Safe Exam Browser is detected by user agent**, which can be faked. Checking SEB's Config Key header is the upgrade if a school needs it.
 - **About 9 tests a day** on the free plan (see [Free-tier budget](#-free-tier-budget)).
-- **One file holds the API.** It is about 1,700 lines and easy to search, but it is a candidate for splitting into modules.
+- **300 parent emails a day** on Brevo's free plan. The AI review in each one is a first draft by a model: the email says so.
+- **One file holds the API.** It is about 2,000 lines and easy to search, but it is a candidate for splitting into modules.
 - **No item analysis yet.** There is no per-question difficulty or discrimination report. Papers are stored whole, as JSON, inside each attempt.
 - **Backups are D1's own:** Time Travel can restore to any minute in the last 7 days on the free plan (30 days on paid). There is no export to a second place.
 

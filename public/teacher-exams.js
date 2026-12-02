@@ -762,7 +762,7 @@ function testForm(box, { classes, qs, base = null, schedule = false, onSaved }) 
   if (!base && !classes.length) { box.innerHTML = '<p class="note">Create a class first (Classes page).</p>'; return; }
   if (!base && !qs.length) { box.innerHTML = '<p class="note">Add questions to your question bank first (Question bank page).</p>'; return; }
   const b = base || { durationMin: 20, mcqCount: 5, shortCount: 0, maxStrikes: 2, topics: [], difficulty: [], collections: [], mode: 'either',
-    shuffleQuestions: true, shuffleOptions: true, autoAdmit: false, showScore: false, seatLock: false, passPct: null, ...testPreset };
+    shuffleQuestions: true, shuffleOptions: true, autoAdmit: false, showScore: false, seatLock: false, passPct: null, strictness: 3, emailParents: true, idOnly: false, ...testPreset };
   if (!base) testPreset = null; // used once
   const fixed = !!base && base.status !== 'draft';
   // An admin editing another teacher's test: keep that teacher's collections on the list so saving doesn't drop them.
@@ -780,6 +780,8 @@ function testForm(box, { classes, qs, base = null, schedule = false, onSaved }) 
     </div>
     <div class="knobs" style="margin-top:16px">
       <label>Minutes for each student <input name="durationMin" type="number" min="1" max="300" value="${b.durationMin}" required data-knob="5,180,5"></label>
+      <label title="How the AI marks written answers when you press Suggest marks">Checking of written answers
+        <input name="strictness" type="number" min="1" max="5" value="${b.strictness ?? 3}" data-knob="1,5,1" data-label="${STRICT[b.strictness ?? 3]}"></label>
       ${fixed ? '' : `<label>MCQs <input name="mcqCount" type="number" min="0" max="100" value="${b.mcqCount}" data-knob="0,50,1"></label>
       <label>Written <input name="shortCount" type="number" min="0" max="50" value="${b.shortCount}" data-knob="0,20,1"></label>`}
     </div>
@@ -797,12 +799,16 @@ function testForm(box, { classes, qs, base = null, schedule = false, onSaved }) 
       <label>After submitting, students see <select name="showScore">
         ${opt('', yes(b.showScore), 'Nothing')}${opt('1', yes(b.showScore), 'Their marks')}</select></label>
       <label>Pass mark % <span class="muted small">(optional)</span> <input name="passPct" type="number" min="0" max="100" value="${b.passPct ?? ''}" placeholder="e.g. 40"></label>
+      <label title="Parent emails are set on the class page">When I finish marking a paper <select name="emailParents">
+        ${opt('1', yes(b.emailParents), 'Email it to the parent, with an AI review')}${opt('', yes(b.emailParents), 'Do not email parents')}</select></label>
     </div>
     <div class="row">
       <label>Where students take it <select name="mode">
         ${opt('either', b.mode, 'Normal browser or lockdown app')}${opt('lockdown', b.mode, 'Lockdown app only (Safe Exam Browser)')}</select></label>
       <label title="Each student may only write on the PC set as their seat on the class page. Anyone else needs your OK.">Seat lock <select name="seatLock">
         ${opt('', yes(b.seatLock), 'Off: any PC')}${opt('1', yes(b.seatLock), 'On: only their own seat\'s PC')}</select></label>
+      <label title="With Student ID only, anyone who knows a classmate's ID can log in as them: let students in from the waiting room yourself.">How students log in <select name="idOnly">
+        ${opt('', yes(b.idOnly), 'Student ID + secret code')}${opt('1', yes(b.idOnly), 'Student ID only, from the test link')}</select></label>
       <label>Auto-submit after <select name="maxStrikes">
         ${opt(2, b.maxStrikes, '2nd cheating warning (recommended)')}${opt(1, b.maxStrikes, '1st cheating warning (zero tolerance)')}
         ${opt(3, b.maxStrikes, '3rd cheating warning')}${opt(4, b.maxStrikes, '4th cheating warning')}${opt(5, b.maxStrikes, '5th cheating warning')}
@@ -845,6 +851,10 @@ function testForm(box, { classes, qs, base = null, schedule = false, onSaved }) 
         : `With ${students} students, each question will appear on about ${uses} papers. Add more questions for fully different papers.`);
   };
   form.addEventListener('input', update);
+  form.strictness.addEventListener('input', () => {
+    const l = form.strictness.closest('.knob-field')?.querySelector('.knob-label');
+    if (l) l.textContent = STRICT[form.strictness.value] || '';
+  });
   update();
   onSubmit(fid, async (d) => {
     const body = { ...d };
@@ -959,6 +969,32 @@ function wireOffline(t, id) {
   });
 }
 
+const STRICT = ['', 'Very lenient', 'Lenient', 'Balanced', 'Strict', 'Very strict'];
+
+const mailState = (r) => (r.mailed_at ? `<br><span class="small muted">emailed to parent ${day(r.mailed_at)}</span>`
+  : r.mail_error ? `<br><span class="small" title="${esc(r.mail_error)}">email to parent failed</span>`
+  : !r.has_email ? '<br><span class="small muted">no parent email</span>' : '');
+
+// Ended test: email every fully marked paper that hasn't gone to a parent yet, one at a time (each is an AI review + an email).
+function mailAllButton(t) {
+  const btn = document.getElementById('mailAll');
+  const due = t.board.filter((r) => r.status === 'submitted' && r.marked && r.has_email && !r.mailed_at);
+  if (!due.length) return;
+  btn.hidden = false;
+  btn.textContent = `Email parents (${due.length})`;
+  btn.title = 'Sends each marked answer sheet that has not gone to a parent yet';
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const failed = [];
+    for (const [i, r] of due.entries()) {
+      btn.textContent = `Emailing ${i + 1} of ${due.length}…`;
+      try { await call('POST', `attempts/${r.attempt_id}/email`); } catch (e) { failed.push(`${r.name}: ${e.message}`); }
+    }
+    flash = `Emailed ${plural(due.length - failed.length, 'parent')}.` + (failed.length ? `<br><span class="small">Not sent: ${failed.map(esc).join('<br>')}</span>` : '');
+    render();
+  };
+}
+
 async function showTest(id) {
   const g = gen;
   const t = await call('GET', `tests/${id}`);
@@ -971,8 +1007,11 @@ async function showTest(id) {
     `auto-submit ${t.maxStrikes ? `on cheating warning ${t.maxStrikes}` : 'never'}`,
     t.mode === 'lockdown' ? '<b>lockdown app only</b>' : 'normal browser or lockdown app',
     t.seatLock && '<b>seat lock on</b>',
+    t.idOnly && '<b>students log in with just their Student ID</b> (from the link)',
     t.showScore && 'students see their marks',
     t.passPct != null && `pass mark ${t.passPct}%`,
+    t.shortCount && `written answers checked: <b>${STRICT[t.strictness].toLowerCase()}</b>`,
+    t.emailParents ? 'marked papers are emailed to parents' : 'no emails to parents',
     !t.shuffleQuestions && 'questions in bank order',
     !t.shuffleOptions && 'options not shuffled',
   ].filter(Boolean).join(' · ');
@@ -1022,9 +1061,10 @@ async function showTest(id) {
     document.getElementById('endBtn').onclick = () => act(`tests/${id}/end`);
   } else {
     controls.innerHTML = `<a class="btn" href="/sheets?test=${t.id}" target="_blank">Answer sheets (print / PDF)</a>
-      <button class="secondary" id="csvBtn">Results (Excel)</button> ${edit}
+      <button class="secondary" id="csvBtn">Results (Excel)</button> <button class="secondary" id="mailAll" hidden></button> ${edit}
       <button class="danger small" id="delBtn" data-hold="deletes the test and all its answers">Delete</button>`;
     document.getElementById('csvBtn').onclick = () => downloadCsv(t);
+    mailAllButton(t);
   }
   const del = document.getElementById('delBtn');
   if (del) del.onclick = async () => {
@@ -1063,7 +1103,8 @@ async function showTest(id) {
     <div class="bigcode" data-foil>
       <span class="eyebrow">Students: open this address and log in</span>
       <div class="link-text">${esc(link)}</div>
-      <div class="sub">or go to <b>${esc(location.host)}</b> and type code <b>${t.code}</b></div>
+      <div class="sub">${t.idOnly ? 'They type only their Student ID: no secret code needed.'
+        : `or go to <b>${esc(location.host)}</b> and type code <b>${t.code}</b>`}</div>
       ${t.offlinePin ? `<span class="eyebrow" style="margin:16px 0 0">Offline PCs — PIN</span><span class="pin">${t.offlinePin}</span>` : ''}
     </div>`;
   else if (t.status === 'draft' && t.scheduledAt) code.innerHTML = `<p class="note">Opens by itself at <b>${when(t.scheduledAt)}</b>.
@@ -1109,7 +1150,7 @@ async function showTest(id) {
         <td>${on && r.ends_at ? `<span class="clock-cell" data-ends="${r.ends_at}"></span>` : r.status === 'submitted' ? `<span class="small muted">${taken(r)}</span>` : ''}</td>
         <td>${r.attempt_id ? `${r.answered}/${r.total}` : ''}</td>
         <td>${r.strikes ? `${r.strikes}<br><span class="small muted">${esc(r.last_event || '')}</span>` : ''}</td>
-        <td>${r.status === 'submitted' ? `<b>${r.score}</b>/${r.max_score}${data.shortCount && !r.reviewed ? '<br><span class="small">needs marking</span>' : ''}` : ''}</td>
+        <td>${r.status === 'submitted' ? `<b>${r.score}</b>/${r.max_score}${data.shortCount && !r.reviewed ? '<br><span class="small">needs marking</span>' : ''}${mailState(r)}` : ''}</td>
         <td class="actions">
           ${r.status === 'pending' || r.status === 'waiting' ? `<button class="small" data-do="approve" data-id="${r.attempt_id}">Let in</button>` : ''}
           ${r.status === 'locked' ? `<button class="small" data-do="unlock" data-id="${r.attempt_id}">Unlock</button>` : ''}
@@ -1349,11 +1390,29 @@ async function showAttempt(id) {
       ${x.status === 'submitted' ? '<p class="error"></p><button>Save marks</button>' : '<p class="note">You can mark this paper after it is submitted.</p>'}
     </form>`;
   if (x.status !== 'submitted') return;
+  const mail = document.createElement('p');
+  mail.className = 'small';
+  const marked = x.items.every((q) => q.awarded != null);
+  mail.innerHTML = !x.student.parent_email ? '<span class="muted">No parent email for this student: add one on the class page to email them this sheet.</span>'
+    : `${x.mailedAt ? `Emailed to ${esc(x.student.parent_email)} on ${day(x.mailedAt)}.`
+      : x.mailError ? `<span class="error">Email to ${esc(x.student.parent_email)} failed: ${esc(x.mailError)}</span>`
+      : x.emailParents ? `Goes to ${esc(x.student.parent_email)} when every question has a mark and you press Save marks.`
+      : 'This test does not email parents by itself.'}
+      ${marked ? ` <button type="button" class="small secondary" id="mailNow">${x.mailedAt ? 'Email again' : 'Email parent now'}</button>` : ''}`;
+  document.getElementById('marks').before(mail);
+  const mailNow = document.getElementById('mailNow');
+  if (mailNow) mailNow.onclick = async () => {
+    mailNow.disabled = true;
+    mailNow.textContent = 'Writing the review and sending…';
+    try { await call('POST', `attempts/${id}/email`); flash = `Answer sheet emailed to ${esc(x.student.parent_email)}.`; render(); }
+    catch (e) { alert(e.message); mailNow.disabled = false; mailNow.textContent = 'Email parent now'; }
+  };
   if (x.items.some((q) => q.type === 'short')) {
     const bar = document.createElement('section');
     bar.className = 'card';
     bar.innerHTML = `<button type="button" id="suggest">Suggest marks for written answers (AI)</button>
-      <span class="small muted">The AI fills in marks and a reason for each written answer. Check them, change any you disagree with, then press Save marks.</span>
+      <span class="small muted">The AI fills in marks and a reason for each written answer, checking <b>${STRICT[x.strictness].toLowerCase()}</b> (change it with Edit on the test).
+        Check them, change any you disagree with, then press Save marks.</span>
       <p class="error" id="suggestErr"></p>`;
     document.getElementById('marks').before(bar);
     document.getElementById('suggest').onclick = async (e) => {
@@ -1380,7 +1439,7 @@ async function showAttempt(id) {
   }
   onSubmit('marks', async (d) => {
     const r = await call('POST', `attempts/${id}/marks`, { marks: d });
-    flash = `Marks saved for ${esc(x.student.name)}: ${r.score}/${x.maxScore}.`;
+    flash = `Marks saved for ${esc(x.student.name)}: ${r.score}/${x.maxScore}.${r.emailing ? ` The answer sheet is on its way to ${esc(r.emailing)}.` : ''}`;
     location.hash = `#test/${x.testId}`;
   });
 }

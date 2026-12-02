@@ -21,6 +21,8 @@ jobs:
         run: |
           # Workers AI needs a Cloudflare account; the AI routes answer 503 without it and the tests expect that
           sed -i 's/^\[ai\]/# [ai]/; s/^binding = "AI"/# binding = "AI"/' wrangler.toml
+          # email goes to the stand-in Brevo that scripts/parents.mjs runs on port 8899
+          printf 'BREVO_API_KEY=test\nMAIL_FROM=labpaper@example.com\nBREVO_URL=http://127.0.0.1:8899/\n' > .dev.vars
           npx wrangler d1 migrations apply ctest-db --local --persist-to .wstate
           printf 'ciadmin\n%s\n%s\n' "$ADMIN_PASS" "$ADMIN_PASS" | node scripts/admin.mjs --local --persist-to .wstate
 
@@ -38,6 +40,7 @@ jobs:
           node scripts/signup.mjs $U ciadmin "$ADMIN_PASS"
           node scripts/collections.mjs $U ciadmin "$ADMIN_PASS"
           node scripts/integrity.mjs $U ciadmin "$ADMIN_PASS"
+          node scripts/parents.mjs $U ciadmin "$ADMIN_PASS"
           node scripts/audit.mjs $U ciadmin "$ADMIN_PASS"
           node scripts/load.mjs $U ciadmin "$ADMIN_PASS" 40
 

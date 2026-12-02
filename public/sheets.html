@@ -52,6 +52,7 @@ function draw() {
              ${key && it.correct ? `<div class="model">Model answer: ${esc(it.correct)}</div>` : ''}`}
       </div>`;
     }).join('')}
+    ${data.signature ? `<div class="sign"><img src="${esc(data.signature)}" alt="Signature"><b>${esc(data.teacher || '')}</b><small>Teacher's signature</small></div>` : ''}
     <div class="foot"><span>${HOW[s.reason] || ''}${s.submittedAt ? ` at ${time(s.submittedAt)}` : ''}${s.strikes ? ` · ${s.strikes} cheating warning${s.strikes === 1 ? '' : 's'}` : ''}${s.offline ? ' · offline PC' : ''}</span>
       <span>${marks && !s.reviewed && s.items.some((it) => it.type === 'short') ? 'Written answers not marked yet' : ''}</span></div>
   </article>`).join('') || '<p class="center">No submitted papers for this test yet.</p>';
