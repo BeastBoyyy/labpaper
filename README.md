@@ -187,7 +187,7 @@ A reload **locks** the paper so a student can't reload to slip out of fullscreen
 LabPaper runs on Cloudflare's free plan. The limit that matters is **100,000 Function requests a day**. One 40-minute test with 40 students costs about this much:
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'pie1':'#051daa','pie2':'#2f4fe0','pie3':'#5b7cff','pie4':'#8098ff','pieTitleTextSize':'16px','pieSectionTextColor':'#ffffff','pieLegendTextColor':'#0b1a66','pieStrokeColor':'#ffffff','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
+%%{init: {'theme':'base','themeVariables':{'pie1':'#051daa','pie2':'#2f4fe0','pie3':'#5b7cff','pie4':'#8098ff','pieTitleTextSize':'16px','pieSectionTextColor':'#ffffff','pieLegendTextColor':'#7f95e0','pieTitleTextColor':'#7f95e0','pieStrokeColor':'#ffffff','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
 pie showData
     title Requests for one test (40 students × 40 min)
     "Autosaves (40 × every 10 s)" : 9600
@@ -197,7 +197,7 @@ pie showData
 ```
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'xyChart':{'plotColorPalette':'#051daa, #ff9f43','backgroundColor':'transparent','titleColor':'#0b1a66','xAxisLabelColor':'#0b1a66','yAxisLabelColor':'#0b1a66','xAxisTitleColor':'#0b1a66','yAxisTitleColor':'#0b1a66'}}}}%%
+%%{init: {'theme':'base','themeVariables':{'xyChart':{'plotColorPalette':'#051daa, #ff9f43','backgroundColor':'transparent','xAxisLineColor':'#7f95e0','yAxisLineColor':'#7f95e0','xAxisTickColor':'#7f95e0','yAxisTickColor':'#7f95e0','titleColor':'#7f95e0','xAxisLabelColor':'#7f95e0','yAxisLabelColor':'#7f95e0','xAxisTitleColor':'#7f95e0','yAxisTitleColor':'#7f95e0'}}}}%%
 xychart-beta
     title "Tests per day vs the 100k daily request limit"
     x-axis "tests in one day" [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
