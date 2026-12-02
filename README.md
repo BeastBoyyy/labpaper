@@ -65,23 +65,23 @@
 The whole app is one Cloudflare Pages project: static files, one Pages Function holding the API, and a D1 database. There is no build step, no framework and no server to patch.
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryColor':'#eef3ff','primaryTextColor':'#0b1a66','primaryBorderColor':'#051daa','lineColor':'#6f86d6','secondaryColor':'#eef3ff','tertiaryColor':'#f7f9ff','textColor':'#0b1a66','edgeLabelBackground':'#eef3ff','clusterBkg':'#f4f7ff','clusterBorder':'#8fb0ff','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
 flowchart LR
-    subgraph Lab["🏫 Computer lab"]
-        S1["🖥️ Student PCs<br/><sub>index.html</sub>"]
-        T1["👩‍🏫 Teacher PC + projector<br/><sub>teacher.html</sub>"]
+    subgraph Lab["Computer lab"]
+        S1["Student PCs<br/>index.html"]
+        T1["Teacher PC + projector<br/>teacher.html"]
     end
-    subgraph CF["☁️ Cloudflare (free tier)"]
-        P["Pages<br/><sub>static files</sub>"]
-        F["Pages Function<br/><sub>functions/api/[[path]].js</sub>"]
-        D[("D1 · SQLite<br/><sub>classes · questions · tests · attempts</sub>")]
-        AI["Workers AI<br/><sub>Llama 3.3 70B · Llama 4 Scout</sub>"]
+    subgraph CF["Cloudflare, free tier"]
+        P["Pages<br/>static files"]
+        F["Pages Function<br/>functions/api"]
+        D[("D1 SQLite<br/>classes, questions,<br/>tests, attempts")]
+        AI["Workers AI<br/>Llama 3.3 70B, Llama 4 Scout"]
     end
-    S1 -- "join · save every 10 s · submit" --> F
-    T1 -- "board every 3 s · admit · mark" --> F
-    S1 & T1 -. "HTML / CSS / JS" .-> P
+    S1 -- "join, save every 10 s, submit" --> F
+    T1 -- "board every 3 s, admit, mark" --> F
+    S1 -. "HTML, CSS, JS" .-> P
+    T1 -.-> P
     F <--> D
-    F -. "draft questions · read photos · suggest marks" .-> AI
+    F -. "draft questions, read photos, suggest marks" .-> AI
     classDef core fill:#051daa,stroke:#8fb0ff,color:#ffffff
     class F,D core
 ```
@@ -114,7 +114,6 @@ scripts/               admin account, test suites, load test, perf
 ### The data, in one picture
 
 ```mermaid
-%%{init: {'theme':'base','er':{'minEntityWidth':170,'entityPadding':24},'themeVariables':{'primaryColor':'#eef3ff','primaryTextColor':'#0b1a66','primaryBorderColor':'#051daa','lineColor':'#051daa'}}}%%
 erDiagram
     TEACHERS ||--o{ CLASSES : teaches
     TEACHERS ||--o{ QUESTIONS : writes
@@ -138,7 +137,6 @@ Each paper is **frozen when it is handed out**. The attempt stores its own copy 
 ## ✦ A test, from start to finish
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'actorBkg':'#051daa','actorTextColor':'#ffffff','actorBorder':'#8fb0ff','signalColor':'#4a5fb5','signalTextColor':'#0b1a66','noteBkgColor':'#eef3ff','noteBorderColor':'#8fb0ff','noteTextColor':'#0b1a66','activationBkgColor':'#dfe7ff','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
 sequenceDiagram
     autonumber
     actor T as Teacher
@@ -154,7 +152,7 @@ sequenceDiagram
     loop every 10 seconds
         S->>API: Save answers
     end
-    S--)API: Left fullscreen → warning
+    S--)API: Left fullscreen - warning
     API-->>T: Warning appears on the board
     S->>API: Hold to submit
     Note over API: One conditional UPDATE: the answers<br/>that are stored are the ones that get marked
@@ -165,7 +163,6 @@ sequenceDiagram
 ### Life of one paper
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'primaryColor':'#eef3ff','primaryTextColor':'#0b1a66','primaryBorderColor':'#051daa','lineColor':'#6f86d6','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
 stateDiagram-v2
     [*] --> waiting: student joins
     waiting --> writing: teacher admits
@@ -187,17 +184,15 @@ A reload **locks** the paper so a student can't reload to slip out of fullscreen
 LabPaper runs on Cloudflare's free plan. The limit that matters is **100,000 Function requests a day**. One 40-minute test with 40 students costs about this much:
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'pie1':'#051daa','pie2':'#2f4fe0','pie3':'#5b7cff','pie4':'#8098ff','pieTitleTextSize':'16px','pieSectionTextColor':'#ffffff','pieLegendTextColor':'#7f95e0','pieTitleTextColor':'#7f95e0','pieStrokeColor':'#ffffff','fontFamily':'Inter, Segoe UI, sans-serif'}}}%%
 pie showData
-    title Requests for one test (40 students × 40 min)
-    "Autosaves (40 × every 10 s)" : 9600
+    title Requests for one test (40 students x 40 min)
+    "Autosaves (40 x every 10 s)" : 9600
     "Teacher's live board (every 3 s)" : 800
     "Log in, join, paper, submit" : 160
     "Status checks and the rest" : 140
 ```
 
 ```mermaid
-%%{init: {'theme':'base','themeVariables':{'xyChart':{'plotColorPalette':'#051daa, #ff9f43','backgroundColor':'transparent','xAxisLineColor':'#7f95e0','yAxisLineColor':'#7f95e0','xAxisTickColor':'#7f95e0','yAxisTickColor':'#7f95e0','titleColor':'#7f95e0','xAxisLabelColor':'#7f95e0','yAxisLabelColor':'#7f95e0','xAxisTitleColor':'#7f95e0','yAxisTitleColor':'#7f95e0'}}}}%%
 xychart-beta
     title "Tests per day vs the 100k daily request limit"
     x-axis "tests in one day" [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
